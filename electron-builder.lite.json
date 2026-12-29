@@ -1,0 +1,39 @@
+{
+  "appId": "com.vaniverify.app",
+  "productName": "VaniVerify",
+  "asar": true,
+  "asarUnpack": [
+    "node_modules/onnxruntime-node/**",
+    "node_modules/@huggingface/transformers/**",
+    "node_modules/sharp/**"
+  ],
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "Nimbuuuuu",
+      "repo": "VaniVerify"
+    }
+  ],
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "extraResources": [],
+  "win": {
+    "icon": "build/icon.png",
+    "target": [
+      "nsis"
+    ]
+  },
+  "nsis": {
+    "artifactName": "VaniVerify Lite Setup.${ext}",
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true
+  }
+}

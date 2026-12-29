@@ -1,0 +1,96 @@
+{
+  "name": "vaniverify",
+  "version": "3.0.0",
+  "description": "VaniVerify - Free & Open Source Local Telugu Audio Proofreading Suite",
+  "license": "MIT",
+  "author": "VaniVerify Contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nimbuuuuu/VaniVerify.git"
+  },
+  "homepage": "https://github.com/Nimbuuuuu/VaniVerify#readme",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cmd /c set VITE_DEV=1&& electron .\"",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "test": "node --test tests/*.test.cjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "benchmark": "node scripts/benchmark.mjs",
+    "dist:win": "vite build && electron-builder --win",
+    "dist:win:lite": "vite build && electron-builder --win --config electron-builder.lite.json"
+  },
+  "build": {
+    "appId": "com.vaniverify.app",
+    "productName": "VaniVerify",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**",
+      "node_modules/@huggingface/transformers/**",
+      "node_modules/sharp/**"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Nimbuuuuu",
+        "repo": "VaniVerify"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md"
+    ],
+    "extraResources": [
+      {
+        "from": "models",
+        "to": "models"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "artifactName": "VaniVerify Setup.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "portable": {
+      "artifactName": "VaniVerify.${ext}"
+    }
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.0.0",
+    "electron-updater": "^6.6.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.2",
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0",
+    "eslint": "^9.39.2",
+    "playwright": "^1.57.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.53.0",
+    "vite": "^6.0.0",
+    "wait-on": "^8.0.2"
+  }
+}

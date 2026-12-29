@@ -1,0 +1,71 @@
+{
+  "modelId": "vasista22/whisper-telugu-base",
+  "localDirName": "whisper-telugu-base",
+  "version": "1.0.0-int8",
+  "license": "Apache-2.0",
+  "upstreamRepo": "https://huggingface.co/vasista22/whisper-telugu-base",
+  "archiveUrl": "https://github.com/Nimbuuuuu/VaniVerify/releases/download/v3.0.0/whisper-telugu-base-onnx-int8.zip",
+  "totalBytes": 342866870,
+  "files": [
+    {
+      "file": "added_tokens.json",
+      "size": 2217,
+      "sha256": "24c757a3582d65b7334c2b2f5a5c226f"
+    },
+    {
+      "file": "config.json",
+      "size": 1266,
+      "sha256": "5e04400825b1b96f0e807d661ec3564e9228217aeff3c29482f7bb9460985d5d"
+    },
+    {
+      "file": "generation_config.json",
+      "size": 315,
+      "sha256": "7a265a317d2bf2606dff2f6ab1c6ffe5568ef98f1c8d03e3d42a47b2635f37c8"
+    },
+    {
+      "file": "merges.txt",
+      "size": 493864,
+      "sha256": "78f27f801feb4283ae969d4cadacb28fc051b655647402b1a252c7079ea11c46"
+    },
+    {
+      "file": "normalizer.json",
+      "size": 54408,
+      "sha256": "6c40cc36b4bb9c5aa8be0ff9023ea4e78a3ab718b3490a1d9cd3cb7ec56f130f"
+    },
+    {
+      "file": "onnx/decoder_model_merged_quantized.onnx",
+      "size": 314711348,
+      "sha256": "1989d73192cd42e36c2d658713fa026565060e67521db8f36dfa9154b98e85ca"
+    },
+    {
+      "file": "onnx/encoder_model_quantized.onnx",
+      "size": 23145772,
+      "sha256": "225128fc0c37d65ee21b0298d36e54f6ccbc1648fcc5a0c42d0d65a935be2d95"
+    },
+    {
+      "file": "preprocessor_config.json",
+      "size": 371,
+      "sha256": "e4449dfed25a2b4c054b6103753daebad3cfab42c1ac0421b3e5c621a4de22e1"
+    },
+    {
+      "file": "special_tokens_map.json",
+      "size": 2317,
+      "sha256": "defc78f8baa12d03dd7ba9af7c4649d14241e57e60222d9cf29f6d5eabe00e54"
+    },
+    {
+      "file": "tokenizer.json",
+      "size": 3653235,
+      "sha256": "ff789e15fa4d77dc0664d18f28c4f7a1d65a56a7d31142ad48230279385c0112"
+    },
+    {
+      "file": "tokenizer_config.json",
+      "size": 21506,
+      "sha256": "150fd495ba73ef5340cc9f819a0362b23d65a56a7d31142ad48230279385c0112"
+    },
+    {
+      "file": "vocab.json",
+      "size": 835528,
+      "sha256": "6788c80b082e9b0d1393147d3a3e62ba19285ac0c82ace8e5ef00f37ead58971"
+    }
+  ]
+}

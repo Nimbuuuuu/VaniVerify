@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="te">
+<head>
+  <meta charset="utf-8" />
+  <title>Mock Swecha Audio Proofreading</title>
+  <style>
+    body { font-family: sans-serif; padding: 16px; background: #f8fafc; color: #0f172a; }
+    .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 12px; background: #fff; }
+    button { padding: 6px 12px; margin-right: 6px; border-radius: 6px; cursor: pointer; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Audio Proofreading (Local Test Fixture)</h1>
+  <div id="status-banner"></div>
+  <div id="cards"></div>
+  <div style="margin-top:12px;">
+    <button id="next-btn" type="button">Next</button>
+    <button id="submit-btn" type="button" disabled>Submit all 2</button>
+  </div>
+
+  <script>
+    const RECORDS = [
+      { idx: 0, sentence: "తెలుగు భాష చాలా మధురమైనది", audio: "/audio/silence.wav" },
+      { idx: 1, sentence: "నేను ఈరోజు పాఠశాలకు వెళ్తున్నాను", audio: "/audio/tone.wav" }
+    ];
+    let activePage = 0;
+    const actioned = {};
+
+    function render() {
+      const container = document.getElementById("cards");
+      container.innerHTML = "";
+      const rec = RECORDS[activePage];
+      if (!rec) {
+        container.innerHTML = "<p>No audio records needing ASR proofreading.</p>";
+        return;
+      }
+
+      const card = document.createElement("div");
+      card.className = "card";
+      card.setAttribute("data-testid", "record-card-" + rec.idx);
+
+      const prog = document.createElement("div");
+      prog.setAttribute("data-testid", "record-progress-" + rec.idx);
+      prog.innerText = actioned[rec.idx] ? "1 / 1 actioned" : "0 / 1 actioned";
+      card.appendChild(prog);
+
+      if (actioned[rec.idx]) {
+        const mark = document.createElement("div");
+        mark.setAttribute("data-testid", "record-processed-" + rec.idx);
+        mark.innerText = "Marked as processed (" + actioned[rec.idx] + ")";
+        card.appendChild(mark);
+      }
+
+      const sent = document.createElement("p");
+      sent.setAttribute("data-testid", "source-sentence-" + rec.idx);
+      sent.innerText = rec.sentence;
+      card.appendChild(sent);
+
+      const aud = document.createElement("audio");
+      aud.controls = true;
+      aud.src = rec.audio;
+      card.appendChild(aud);
+
+      const controls = document.createElement("div");
+      const yesBtn = document.createElement("button");
+      yesBtn.innerText = "Yes";
+      yesBtn.onclick = () => {
+        actioned[rec.idx] = "yes";
+        render();
+      };
+
+      const noBtn = document.createElement("button");
+      noBtn.innerText = "No";
+
+      const skipBtn = document.createElement("button");
+      skipBtn.innerText = "Skip";
+      skipBtn.className = "hidden";
+
+      const reasonsDiv = document.createElement("div");
+      reasonsDiv.className = "hidden";
+      ["noisy", "silent", "music", "other"].forEach((r) => {
+        const rb = document.createElement("button");
+        rb.innerText = r;
+        rb.onclick = () => {
+          actioned[rec.idx] = "skip:" + r;
+          render();
+        };
+        reasonsDiv.appendChild(rb);
+      });
+
+      noBtn.onclick = () => { skipBtn.classList.remove("hidden"); };
+      skipBtn.onclick = () => { skipBtn.setAttribute("aria-pressed", "true"); reasonsDiv.classList.remove("hidden"); };
+
+      controls.appendChild(yesBtn);
+      controls.appendChild(noBtn);
+      controls.appendChild(skipBtn);
+      controls.appendChild(reasonsDiv);
+      card.appendChild(controls);
+      container.appendChild(card);
+
+      const nextBtn = document.getElementById("next-btn");
+      nextBtn.disabled = activePage >= RECORDS.length - 1;
+      const doneCount = Object.keys(actioned).length;
+      const subBtn = document.getElementById("submit-btn");
+      subBtn.disabled = doneCount < RECORDS.length;
+    }
+
+    document.getElementById("next-btn").onclick = () => {
+      if (activePage < RECORDS.length - 1) {
+        activePage++;
+        render();
+      }
+    };
+    document.getElementById("submit-btn").onclick = () => {
+      document.getElementById("status-banner").innerText = "Batch submitted successfully!";
+      document.getElementById("cards").innerHTML = "<p>No audio records needing ASR proofreading.</p>";
+      document.getElementById("submit-btn").disabled = true;
+    };
+    render();
+  </script>
+</body>
+</html>
