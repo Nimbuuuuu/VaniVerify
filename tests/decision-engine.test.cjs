@@ -10,7 +10,7 @@ function makeSpeechLikePcm() {
   return pcm;
 }
 
-test("decision engine routes MATCH->yes, MISMATCH->review, SILENCE/NOISE/MUSIC->skip, DECODE/ASR/NETWORK/CANCELLED safely", async () => {
+test("decision engine routes MATCH->yes, MISMATCH->no, SILENCE/NOISE/MUSIC->skip, DECODE/ASR/NETWORK/CANCELLED safely", async () => {
   const speech = makeSpeechLikePcm();
 
   const matchRes = await verifyAudioRecord({
@@ -21,26 +21,26 @@ test("decision engine routes MATCH->yes, MISMATCH->review, SILENCE/NOISE/MUSIC->
   assert.equal(matchRes.outcome, OUTCOMES.MATCH);
   assert.equal(matchRes.action, "yes");
 
-  // Mismatch sends to review queue (NEVER silent 'other' skip)
+  // Mismatch marks No (NEVER silent 'other' skip)
   const mismatchRes = await verifyAudioRecord({
     pcm: speech,
     expectedText: "నేను ఈరోజు పాఠశాలకు వెళ్తున్నాను.",
     transcribeFn: async () => ({ text: "అది పూర్తిగా వేరే వాక్యం", provider: "cpu", modelId: "mock" }),
   });
   assert.equal(mismatchRes.outcome, OUTCOMES.MISMATCH);
-  assert.equal(mismatchRes.action, "review");
+  assert.equal(mismatchRes.action, "no");
   assert.equal(mismatchRes.skipReason, null);
 
-  // Missing/repeated word regressions must route to MISMATCH/review
+  // Missing/repeated word regressions must route to MISMATCH/no
   const missingWord = await verifyAudioRecord({
     pcm: speech,
     expectedText: "అది మంచి పుస్తకం",
     transcribeFn: async () => ({ text: "అది పుస్తకం", provider: "cpu", modelId: "mock" }),
   });
   assert.equal(missingWord.outcome, OUTCOMES.MISMATCH);
-  assert.equal(missingWord.action, "review");
+  assert.equal(missingWord.action, "no");
 
-  // Inter-pass disagreement -> UNCERTAIN -> review (no confirmation bias)
+  // Inter-pass disagreement -> UNCERTAIN -> unresolved (no confirmation bias)
   let pass = 0;
   const disagreeRes = await verifyAudioRecord({
     pcm: speech,
@@ -53,16 +53,16 @@ test("decision engine routes MATCH->yes, MISMATCH->review, SILENCE/NOISE/MUSIC->
     },
   });
   assert.equal(disagreeRes.outcome, OUTCOMES.UNCERTAIN);
-  assert.equal(disagreeRes.action, "review");
+  assert.equal(disagreeRes.action, "unresolved");
 
-  // Empty ASR output on clean speech -> UNCERTAIN + review (never CONFIRMED_NOISE)
+  // Empty ASR output on clean speech -> UNCERTAIN + unresolved (never CONFIRMED_NOISE)
   const emptyAsrRes = await verifyAudioRecord({
     pcm: speech,
     expectedText: "తెలుగు",
     transcribeFn: async () => ({ text: "", provider: "cpu", modelId: "mock" }),
   });
   assert.equal(emptyAsrRes.outcome, OUTCOMES.UNCERTAIN);
-  assert.equal(emptyAsrRes.action, "review");
+  assert.equal(emptyAsrRes.action, "unresolved");
 
   // Genuine silence -> CONFIRMED_SILENCE
   const silentRes = await verifyAudioRecord({
@@ -117,4 +117,10 @@ test("decision engine routes MATCH->yes, MISMATCH->review, SILENCE/NOISE/MUSIC->
   });
   assert.equal(cancelRes.outcome, OUTCOMES.CANCELLED);
   assert.equal(cancelRes.action, "cancelled");
+});
+
+test("Internal single-pass ASR performs one greedy pass (not the model-free app mode)", async () => {
+  let calls = 0;
+  const result = await verifyAudioRecord({ pcm: makeSpeechLikePcm(), expectedText: "one two three", verificationMode: "fast-verify", qualityMode: "ACCURACY", transcribeFn: async (_pcm, opts) => { calls++; assert.equal(opts.numBeams, 1); return { text: "one two", provider: "cpu", modelId: "mock" }; } });
+  assert.equal(calls, 1); assert.equal(result.action, "no"); assert.equal(result.skipReason, null);
 });

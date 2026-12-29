@@ -1,17 +1,25 @@
+import { useEffect, useState } from "react";
 import { WaveformView } from "../components/WaveformView";
 import { DiffHighlight } from "../components/DiffHighlight";
 import type { InspectionItem } from "../types/vani";
 
 interface Props {
   item: InspectionItem | null;
-  onResolve?: (decision: "yes" | "skip", skipReason?: string) => void;
 }
 
-export function WorkspacePage({ item, onResolve }: Props) {
+export function WorkspacePage({ item }: Props) {
+  const [preview, setPreview] = useState<string | null>(null);
+  const recordId = item?.recordId;
+  useEffect(() => {
+    let active = true;
+    setPreview(null);
+    if (recordId) window.vani.getAudioPreview(recordId).then(src => { if (active) setPreview(src); }).catch(() => {});
+    return () => { active = false; };
+  }, [recordId]);
   if (!item) {
     return (
       <div className="flex-1 rounded-2xl border border-teal-950/60 bg-[#0b141a] p-8 flex items-center justify-center text-sm text-slate-400">
-        No recording has been inspected yet in this session. Run verification or select an item from the Review Queue.
+        No recording has been inspected yet in this session. Start verification to inspect a recording.
       </div>
     );
   }
@@ -37,7 +45,7 @@ export function WorkspacePage({ item, onResolve }: Props) {
           </div>
         </div>
 
-        <WaveformView waveform={item.waveform || []} audioSrc={item.audioSrc} />
+        <WaveformView waveform={item.waveform || []} audioSrc={preview} />
       </div>
 
       <div className="rounded-2xl border border-teal-950/70 bg-[#0b141a] p-4 space-y-3">
@@ -106,37 +114,7 @@ export function WorkspacePage({ item, onResolve }: Props) {
         </div>
       )}
 
-      {onResolve && (
-        <div className="rounded-2xl border border-teal-950/70 bg-[#0b141a] p-4 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-slate-300">Manual Review Controls:</span>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => onResolve("yes")}
-              className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
-            >
-              Approve (Yes)
-            </button>
-            <button
-              onClick={() => onResolve("skip", "noisy")}
-              className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold cursor-pointer"
-            >
-              Skip: Noisy
-            </button>
-            <button
-              onClick={() => onResolve("skip", "silent")}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
-            >
-              Skip: Silent
-            </button>
-            <button
-              onClick={() => onResolve("skip", "music")}
-              className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 text-xs font-semibold cursor-pointer"
-            >
-              Skip: Music
-            </button>
-          </div>
-        </div>
-      )}
+
     </div>
   );
 }

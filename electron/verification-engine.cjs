@@ -26,15 +26,16 @@ function mapOutcomeToAction(outcome) {
   switch (outcome) {
     case OUTCOMES.MATCH:
       return { action: "yes", skipReason: null };
+    case OUTCOMES.MISMATCH:
+      return { action: "no", skipReason: null };
     case OUTCOMES.CONFIRMED_SILENCE:
       return { action: "skip", skipReason: "silent" };
     case OUTCOMES.CONFIRMED_NOISE:
       return { action: "skip", skipReason: "noisy" };
     case OUTCOMES.CONFIRMED_MUSIC:
       return { action: "skip", skipReason: "music" };
-    case OUTCOMES.MISMATCH:
     case OUTCOMES.UNCERTAIN:
-      return { action: "review", skipReason: null };
+      return { action: "unresolved", skipReason: null };
     case OUTCOMES.CANCELLED:
       return { action: "cancelled", skipReason: null };
     case OUTCOMES.DECODE_ERROR:
@@ -192,7 +193,7 @@ async function verifyAudioRecord({
     asr1 = await transcribeFn(prep.original, {
       modelId,
       dtype,
-      numBeams: qualityMode === "ACCURACY" ? 2 : 1,
+      numBeams: verificationMode === "fast-verify" ? 1 : qualityMode === "ACCURACY" ? 2 : 1,
       audioDurationSec: vad.durationSec,
       cancelSignal,
       onLog,
@@ -234,7 +235,7 @@ async function verifyAudioRecord({
   timings.compareMs = Math.round(performance.now() - tCmp1);
   const score1 = computeMatchScore(cmp1);
 
-  if (asr1.text && isHighConfidenceMatch(cmp1, strictness)) {
+  if (!asr1.truncated && asr1.text && isHighConfidenceMatch(cmp1, strictness)) {
     return {
       outcome: OUTCOMES.MATCH,
       ...mapOutcomeToAction(OUTCOMES.MATCH),
@@ -259,11 +260,7 @@ async function verifyAudioRecord({
     (Boolean(asr1.text) && score1 < 0.35 && cmp1.criticalDifferences.length > 0 && vad.category === "NORMAL_SPEECH");
 
   if (shouldSkipPass2) {
-    const out = !asr1.text
-      ? vad.category === "BACKGROUND_NOISE"
-        ? OUTCOMES.CONFIRMED_NOISE
-        : OUTCOMES.UNCERTAIN
-      : OUTCOMES.MISMATCH;
+    const out = asr1.truncated || !asr1.text ? OUTCOMES.UNCERTAIN : OUTCOMES.MISMATCH;
     const critDesc = cmp1.criticalDifferences.map((c) => c.type).join(", ");
     return {
       outcome: out,
@@ -277,7 +274,7 @@ async function verifyAudioRecord({
       provider: asr1.provider,
       modelId: asr1.modelId,
       timings: { ...timings, totalMs: Math.round(performance.now() - tStart) },
-      reason: !asr1.text
+      reason: asr1.truncated ? "Transcript may be truncated; left unresolved" : !asr1.text
         ? `No speech recognized in Pass 1 (VAD: ${vad.category})`
         : critDesc
           ? `Mismatch safeguards triggered (${critDesc}; score ${Math.round(score1 * 100)}%)`
@@ -320,7 +317,7 @@ async function verifyAudioRecord({
 
   // Empty output across both passes -> only classify noise if VAD independently confirms noise
   if (!asr1.text && !asr2.text) {
-    const out = vad.category === "BACKGROUND_NOISE" ? OUTCOMES.CONFIRMED_NOISE : OUTCOMES.UNCERTAIN;
+    const out = OUTCOMES.UNCERTAIN;
     return {
       outcome: out,
       ...mapOutcomeToAction(out),
@@ -336,15 +333,12 @@ async function verifyAudioRecord({
       reason:
         out === OUTCOMES.CONFIRMED_NOISE
           ? "VAD confirmed background noise and ASR produced empty transcript"
-          : `Empty ASR transcript across both passes (VAD: ${vad.category}) — manual review recommended`,
+          : `Empty ASR transcript across both passes (VAD: ${vad.category}) — left unresolved`,
     };
   }
 
   // If Pass 1 produced text and strongly disagrees with Pass 2, require human review (prevent confirmation bias)
-  const passesDisagreeStrongly =
-    Boolean(asr1.text) &&
-    Boolean(asr2.text) &&
-    interPass.wordErrorRate >= 0.45;
+  const passesDisagreeStrongly = Boolean(asr1.truncated || asr2.truncated || !asr1.text || !asr2.text || interPass.wordErrorRate >= 0.45);
 
   if (passesDisagreeStrongly) {
     return {
@@ -360,7 +354,7 @@ async function verifyAudioRecord({
       provider: asr2.provider,
       modelId: asr2.modelId,
       timings: { ...timings, totalMs: Math.round(performance.now() - tStart) },
-      reason: `Pass 1 and Pass 2 transcripts diverged substantially (inter-pass WER ${interPass.wordErrorRate}) — queued for review`,
+      reason: asr1.truncated || asr2.truncated || !asr1.text || !asr2.text ? "Incomplete transcription; left unresolved" : `Pass 1 and Pass 2 transcripts diverged substantially (inter-pass WER ${interPass.wordErrorRate}) — left unresolved`,
     };
   }
 

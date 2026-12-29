@@ -41,3 +41,14 @@ Keeping `use_cache: false` preserves verified manifest SHA-256 checksums without
 ## 5. Limitations
 - Unfamiliar multi-speaker OpenSLR clips exhibit a baseline `0.272` WER with `whisper-telugu-base` INT8 ONNX on CPU; v3.0.0 prioritizes **0.0% false approvals** and **0.0% false skips on valid speech** by sending borderline recordings to the Review Queue rather than guessing.
 - Prebuilt `onnxruntime-node@1.21.0` lacks CUDA EP and hangs on DirectML INT8 Whisper execution, so inference executes on CPU.
+
+## v3.1.0 internal ASR smoke benchmark (before restoring model-free Fast Verify) (2026-12-29)
+
+Command: `node scripts/benchmark.mjs --fast-smoke`. Three held-out OpenSLR 66 recordings, two matching and one deliberately mismatched, with a warmed local INT8 model. This is a small regression check, not a replacement for the full evaluation above.
+
+| Mode | Correct cases | Mean verification time |
+|---|---:|---:|
+| Fast Verify | 3/3 | 1,576 ms |
+| Balanced Verify | 3/3 | 1,465 ms |
+
+All six measured runs completed in one verification pass. The earlier implementation incorrectly treated a recovered token-budget retry as a truncated transcript and falsely rejected one exact match. The corrected retry flag and token budget produced the results above. The internal single-pass ASR setting avoids a second verification pass on borderline recordings, but the small sample does not establish a throughput advantage over Balanced or production accuracy. Timings exclude portal networking, browser decoding, and action confirmation.

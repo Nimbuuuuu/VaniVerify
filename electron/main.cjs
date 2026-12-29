@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { Worker } = require("worker_threads");
+const { runFastSwecha, waitForBatchRecords, reachedBatchLimit, routeAccuracyDecision } = require("./swecha-loop.cjs");
 const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session, shell } = require("electron");
 const { getHardwareProfile, rerunHardwareDetection } = require("./hardware-profiler.cjs");
 const { selectModelConfig, verifyModelInstallation, installOrRepairTeluguModel, manifest } = require("./model-manager.cjs");
@@ -38,6 +39,9 @@ let paused = false;
 let stopRequested = false;
 
 let worker = null;
+let previewPcm = null;
+let runAbort = null;
+let previewId = null;
 let workerReqId = 0;
 const workerWaiters = new Map();
 const decodeWaiters = new Map();
@@ -54,12 +58,17 @@ const state = {
   sourceId: "swecha",
   sourceLabel: "Swecha Corpus",
   status: "Ready",
-  modelLabel: "Whisper Telugu Base (INT8 ONNX)",
-  activeProvider: "cpu",
+  modelLabel: "Fast Verify (no AI)",
+  activeProvider: "NONE",
+  verificationMode: "fast-verify",
+  fastApproved: 0,
+  fastTotalMs: 0,
+  batchLimit: 0,
   record: "-",
   processed: 0,
   yes: 0,
-  reviews: 0,
+  noCount: 0,
+  unresolvedCount: 0,
   noisy: 0,
   silent: 0,
   music: 0,
@@ -70,7 +79,6 @@ const state = {
   source: "",
   detected: "",
   currentInspection: null,
-  reviewQueue: [],
   sessionHistory: [],
   perf: null,
   logs: [],
@@ -266,6 +274,8 @@ function createWindow() {
   mainWin.on("resize", layoutSwechaView);
   mainWin.on("closed", () => {
     stopRequested = true;
+    runAbort?.abort();
+    runAbort = null;
     running = false;
     paused = false;
     recycleWorker().catch(() => {});
@@ -335,7 +345,7 @@ function pushHistoryEntry(item, optInDetails) {
     sourceId: state.sourceId,
     outcome: item.outcome,
     action: item.action,
-    matchScore: item.matchScore ?? 0,
+    matchScore: item.matchScore ?? null,
     wordErrorRate: item.comparison?.wordErrorRate ?? null,
     charErrorRate: item.comparison?.charErrorRate ?? null,
     totalMs: item.timings?.totalMs ?? 0,
@@ -350,10 +360,8 @@ function pushHistoryEntry(item, optInDetails) {
 async function runAutomation(opts = {}) {
   const settings = privacyStore.getSettings();
   const sourceId = opts.sourceId === "local-files" ? "local-files" : "swecha";
-  const verificationMode = opts.verificationMode === "fast-verify" ? "fast-verify" : "verify";
-  const qualityMode = ["AUTO", "FAST", "BALANCED", "ACCURACY"].includes(opts.qualityMode)
-    ? opts.qualityMode
-    : settings.defaultQualityMode;
+  const verificationMode = sourceId === "swecha" && opts.verificationMode !== "verify" ? "fast-verify" : "verify";
+  const qualityMode = "ACCURACY";
   const strictness = ["lenient", "balanced", "strict"].includes(opts.strictness)
     ? opts.strictness
     : settings.defaultStrictness;
@@ -362,6 +370,8 @@ async function runAutomation(opts = {}) {
   running = true;
   paused = false;
   stopRequested = false;
+  const controller = new AbortController();
+  runAbort = controller;
 
   Object.assign(state, {
     isRunning: true,
@@ -369,10 +379,18 @@ async function runAutomation(opts = {}) {
     sourceId,
     sourceLabel: sourceId === "local-files" ? "Local Audio Files" : "Swecha Corpus",
     status: "Starting",
+    verificationMode,
+    fastApproved: 0,
+    fastTotalMs: 0,
+    batchLimit: settings.batchLimit,
+    modelLabel: verificationMode === "fast-verify" ? "Fast Verify (no AI)" : "Loading Accuracy model",
+    activeProvider: "NONE",
+    perf: null,
     record: "-",
     processed: 0,
     yes: 0,
-    reviews: 0,
+    noCount: 0,
+    unresolvedCount: 0,
     noisy: 0,
     silent: 0,
     music: 0,
@@ -382,21 +400,54 @@ async function runAutomation(opts = {}) {
     startedAt: Date.now(),
     source: "",
     detected: "",
+    currentInspection: null,
   });
   emit();
 
+  previewPcm = null;
+  previewId = null;
   const adapter = registry.get(sourceId);
   const processedKeys = new Set();
   const recordRetries = new Map();
-  let consecutiveEmpty = 0;
-  let consecutiveSilent = 0;
-  const recentPcmHashes = new Map();
-  const recentTranscripts = [];
+  const unresolvedKeys = new Set();
+  let afterSubmit = false;
 
   try {
-    const modelCheck = verifyModelInstallation({ checkHashes: false });
-    if (!modelCheck.installed) {
-      throw new Error("MODEL_NOT_INSTALLED: Open Model Manager to install or repair the Telugu Whisper ONNX model.");
+    if (verificationMode === "fast-verify") {
+      if (diagnosticMode) { log("Fast Verify cannot run in read-only diagnostic mode.", "Stopped"); return; }
+      log("Fast Verify: Yes automation without audio validation or model loading.", "Running");
+      const pendingLines = [];
+      let lastFlush = performance.now();
+      const flushFast = () => {
+        if (!pendingLines.length) return;
+        appendLogFile(pendingLines.splice(0).join("\n"));
+        lastFlush = performance.now();
+        emit();
+      };
+      const logFastStatus = (msg, status) => { flushFast(); log(msg, status); };
+      try { await runFastSwecha({ adapter: swechaAdapter, settings, shouldStop: () => stopRequested, waitWhilePaused, log: logFastStatus,
+        onAction: (rec, ms) => {
+          state.record = String(rec.idx + 1); state.source = rec.source; state.detected = "Not checked (Fast Verify)";
+          state.yes++; state.fastApproved++; state.fastTotalMs += ms; state.processed++;
+          pushHistoryEntry({ id: crypto.createHash("sha256").update(rec.id).digest("hex"), outcome: "FAST_YES_UNVERIFIED", action: "yes", expected: rec.source, reason: "Fast Verify: audio not checked", timings: { totalMs: ms } }, settings.optInDetailedHistory);
+          const line = `[${new Date().toTimeString().slice(0, 8)}] Record ${rec.idx + 1}: Yes (Fast Verify, ${ms}ms, unverified)`;
+          state.logs.push(line); if (state.logs.length > 200) state.logs = state.logs.slice(-200);
+          pendingLines.push(line); state.status = "Running";
+          if (performance.now() - lastFlush >= 100 || pendingLines.length >= 20) flushFast();
+        },
+        onFailure: (rec, error) => { state.failed++; logFastStatus(`Record ${rec.idx + 1}: Yes not confirmed (${error})`, "Error"); },
+        onBatch: (count) => { state.batches = count; logFastStatus(`Batch #${count} submission confirmed!`, "Submitted Batch"); }
+      }); } finally { flushFast(); }
+      if (stopRequested) log("Stopped.", "Stopped");
+      return;
+    }
+    let modelCheck = verifyModelInstallation({ checkHashes: false });
+    if (!modelCheck.valid) {
+      log("Installing the Accuracy Verify model...", "Installing Model");
+      await installOrRepairTeluguModel(p => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("model:progress", p); }, { signal: controller.signal });
+      if (stopRequested) return;
+      modelCheck = verifyModelInstallation({ checkHashes: false });
+      if (!modelCheck.valid) throw new Error("MODEL_NOT_INSTALLED: Open Model Manager to repair the Telugu Whisper ONNX model.");
     }
 
     const initRes = await callWorker("init", { mode: qualityMode });
@@ -413,24 +464,8 @@ async function runAutomation(opts = {}) {
       await waitWhilePaused();
       if (stopRequested) break;
 
-      if (sourceId === "swecha") {
-        const auth = await swechaAdapter.getAuthStatus();
-        if (!auth.authenticated) {
-          throw new Error("Please click 'Show Browser' and sign in to Swecha first.");
-        }
-        if (auth.cardCount === 0) {
-          if (auth.noRecords) {
-            log("No audio records needing proofreading right now.", "Completed");
-            break;
-          }
-          if (auth.hasLoadBtn) {
-            log("Loading batch...", "Loading Batch");
-            await swechaAdapter.clickLoadBatch();
-          }
-          await sleep(1200);
-          continue;
-        }
-      }
+      if (sourceId === "swecha" && !(await waitForBatchRecords(swechaAdapter, { shouldStop: () => stopRequested, waitWhilePaused, log, diagnostic: diagnosticMode, afterSubmit }))) break;
+      afterSubmit = false;
 
       const records = await adapter.discoverRecords();
       if (sourceId === "local-files" && records.every((r) => r.processed || !r.source)) {
@@ -438,7 +473,25 @@ async function runAutomation(opts = {}) {
         break;
       }
 
-      let prefetchedNext = null;
+      const PREFETCH_WINDOW = 4;
+      const prefetchCache = new Map();
+
+      const enqueuePrefetch = (targetRec) => {
+        if (!targetRec || targetRec.processed || !targetRec.source || processedKeys.has(targetRec.id) || stopRequested) return;
+        if (sourceId === "swecha" && !targetRec.audioSrc) return;
+        if (prefetchCache.has(targetRec.id)) return;
+        const p = (async () => {
+          const tF = performance.now();
+          const buf = await adapter.acquireAudio(targetRec, 0, controller.signal);
+          const fetchMs = Math.round(performance.now() - tF);
+          const tD = performance.now();
+          if (stopRequested) throw new Error("CANCELLED");
+            const decoded = await decodeAudioInRenderer(buf);
+          const decodeMs = Math.round(performance.now() - tD);
+          return { pcm: decoded, fetchMs, decodeMs };
+        })().catch((err) => ({ error: err }));
+        prefetchCache.set(targetRec.id, p);
+      };
 
       for (let idx = 0; idx < records.length; idx++) {
         await waitWhilePaused();
@@ -448,70 +501,69 @@ async function runAutomation(opts = {}) {
         if (rec.processed || !rec.source) continue;
         if (processedKeys.has(rec.id)) continue;
 
+        // Warm pipeline window for next 3-4 upcoming recordings concurrently
+        for (let look = 1; look <= PREFETCH_WINDOW && idx + look < records.length; look++) {
+          enqueuePrefetch(records[idx + look]);
+        }
+
         state.record = `${rec.idx + 1} of ${records.length}`;
         state.source = rec.source;
         state.detected = "";
         emit(`Checking ${state.record}`);
 
         let fetchMs = 0;
-        let audioBuf = null;
-        const tFetch = performance.now();
-        try {
-          if (prefetchedNext && prefetchedNext.id === rec.id) {
-            audioBuf = await prefetchedNext.promise;
+        let decodeMs = 0;
+        let pcm = null;
+
+        const prefetched = prefetchCache.get(rec.id);
+        prefetchCache.delete(rec.id);
+        if (prefetched) {
+          const pf = await prefetched;
+          if (!pf.error && pf.pcm) {
+            pcm = pf.pcm;
+            fetchMs = pf.fetchMs;
+            decodeMs = pf.decodeMs;
           }
-          if (!audioBuf) {
-            audioBuf = await adapter.acquireAudio(rec, settings.maxRetries);
-          }
-          fetchMs = Math.round(performance.now() - tFetch);
-        } catch (err) {
-          if (err?.message === "EXPIRED_URL" && sourceId === "swecha") {
-            log("Audio URL expired or session refreshed; reloading Swecha page...", "Refreshing Session");
-            await swechaView.webContents.reload();
-            await sleep(1500);
-            break;
-          }
-          state.failed++;
-          log(`Record ${rec.idx + 1}: Fetch error (${err.message})`, "Error");
-          const tries = (recordRetries.get(rec.id) || 0) + 1;
-          recordRetries.set(rec.id, tries);
-          if (tries > settings.maxRetries) processedKeys.add(rec.id);
-          continue;
         }
 
-        // Safely prefetch next unprocessed record with null-fallback on error
-        const nextRec = records[idx + 1];
-        if (nextRec && !nextRec.processed && nextRec.source && (sourceId !== "swecha" || nextRec.audioSrc)) {
-          prefetchedNext = {
-            id: nextRec.id,
-            promise: adapter.acquireAudio(nextRec, 1).catch(() => null),
-          };
-        } else {
-          prefetchedNext = null;
+        if (!pcm) {
+          let audioBuf = null;
+          const tFetch = performance.now();
+          try {
+            audioBuf = await adapter.acquireAudio(rec, 0, controller.signal);
+            fetchMs = Math.round(performance.now() - tFetch);
+          } catch (err) {
+            if (err?.message === "EXPIRED_URL" && sourceId === "swecha") {
+              log("Audio URL expired or session refreshed; reloading Swecha page...", "Refreshing Session");
+              await swechaView.webContents.reload();
+              await sleep(600);
+              break;
+            }
+            state.failed++;
+            log(`Record ${rec.idx + 1}: Fetch error (${err.message})`, "Error");
+            const tries = (recordRetries.get(rec.id) || 0) + 1;
+            recordRetries.set(rec.id, tries);
+            if (tries > settings.maxRetries) { processedKeys.add(rec.id); unresolvedKeys.add(rec.id); state.unresolvedCount++; }
+            continue;
+          }
+
+          const tDec = performance.now();
+          try {
+            pcm = await decodeAudioInRenderer(audioBuf);
+          } catch (err) {
+            const tries = (recordRetries.get(rec.id) || 0) + 1;
+            recordRetries.set(rec.id, tries);
+            state.failed++;
+            log(`Record ${rec.idx + 1}: Audio decode error (${err.message})`, "Decode Error");
+            if (tries > settings.maxRetries) { processedKeys.add(rec.id); unresolvedKeys.add(rec.id); state.unresolvedCount++; }
+            continue;
+          }
+          decodeMs = Math.round(performance.now() - tDec);
         }
 
-        const tDec = performance.now();
-        let pcm;
-        try {
-          pcm = await decodeAudioInRenderer(audioBuf);
-        } catch (err) {
-          const tries = (recordRetries.get(rec.id) || 0) + 1;
-          recordRetries.set(rec.id, tries);
-          state.failed++;
-          log(`Record ${rec.idx + 1}: Audio decode error (${err.message})`, "Decode Error");
-          if (tries > settings.maxRetries) processedKeys.add(rec.id);
-          continue;
-        }
-        const decodeMs = Math.round(performance.now() - tDec);
         const pcmBuffer = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
-        const pcmHash = crypto.createHash("sha1").update(Buffer.from(pcmBuffer)).digest("hex");
-
-        if (recentPcmHashes.has(pcmHash) && recentPcmHashes.get(pcmHash) !== rec.source) {
-          throw new Error("FAILURE_PROTECTION: Identical audio PCM detected across different sentences (stale audio acquisition).");
-        }
-        recentPcmHashes.set(pcmHash, rec.source);
-
-        const verifyRes = await callWorker(
+        let verifyRes;
+        try { verifyRes = await callWorker(
           "verify",
           {
             recordId: rec.id,
@@ -527,24 +579,30 @@ async function runAutomation(opts = {}) {
             decodeMs,
           },
           [pcmBuffer]
-        );
+        ); } catch (err) { verifyRes = { action: "error", outcome: "WORKER_ERROR", reason: err.message }; }
+        await waitWhilePaused();
 
         if (stopRequested || verifyRes.outcome === "CANCELLED") {
           log("Verification cancelled without modifying current record.", "Stopped");
           break;
         }
 
+        if (verifyRes.action === "error") {
+          if (/INFERENCE_TIMEOUT|WORKER_RECYCLE_REQUIRED/i.test(verifyRes.reason || "")) await recycleWorker();
+          state.failed++;
+          const tries = (recordRetries.get(rec.id) || 0) + 1;
+          recordRetries.set(rec.id, tries);
+          if (tries > settings.maxRetries) { processedKeys.add(rec.id); unresolvedKeys.add(rec.id); state.unresolvedCount++; }
+          log(`Record ${rec.idx + 1}: ${verifyRes.reason}`, "Error");
+          continue;
+        }
         state.perf = verifyRes.perf;
         state.detected = verifyRes.transcript || `(${verifyRes.outcome})`;
 
-        // Keep ephemeral in-memory data URI preview (<= 2 MB) for Workspace playback without exposing remote tokens
-        const audioPreviewBase64 =
-          audioBuf && audioBuf.byteLength <= 2 * 1024 * 1024
-            ? `data:audio/wav;base64,${Buffer.from(audioBuf).toString("base64")}`
-            : null;
-
+        previewPcm = pcm.byteLength <= 4 * 1024 * 1024 ? pcm : null;
+        previewId = crypto.createHash("sha256").update(rec.id).digest("hex");
         state.currentInspection = {
-          recordId: rec.id,
+          recordId: previewId,
           idx: rec.idx,
           sourceId,
           expected: rec.source,
@@ -557,8 +615,7 @@ async function runAutomation(opts = {}) {
           waveform: verifyRes.waveform || [],
           passUsed: verifyRes.passUsed,
           timings: verifyRes.timings,
-          audioSrc: audioPreviewBase64,
-          remoteAudioSrc: rec.audioSrc || null,
+          audioSrc: null,
         };
 
         if (diagnosticMode) {
@@ -567,70 +624,29 @@ async function runAutomation(opts = {}) {
           continue;
         }
 
-        if (verifyRes.outcome === "CONFIRMED_SILENCE") {
-          consecutiveSilent++;
-          if (consecutiveSilent >= 5) {
-            throw new Error("FAILURE_PROTECTION: 5 consecutive records classified silent. Paused to verify audio acquisition.");
-          }
-        } else {
-          consecutiveSilent = 0;
-        }
-
-        if (!verifyRes.transcript && !["CONFIRMED_SILENCE", "CONFIRMED_NOISE", "CONFIRMED_MUSIC"].includes(verifyRes.outcome)) {
-          consecutiveEmpty++;
-          if (consecutiveEmpty >= 5) {
-            throw new Error("FAILURE_PROTECTION: 5 consecutive empty transcripts. Paused to diagnose ASR pipeline.");
-          }
-        } else if (verifyRes.transcript) {
-          consecutiveEmpty = 0;
-          recentTranscripts.push(verifyRes.transcript);
-          if (recentTranscripts.length > 4) recentTranscripts.shift();
-          if (recentTranscripts.length >= 3 && recentTranscripts.every((t) => t === verifyRes.transcript)) {
-            throw new Error("FAILURE_PROTECTION: Identical transcript repeated across 3 distinct sentences.");
-          }
-        }
-
-        if (verifyRes.action === "error") {
-          state.failed++;
-          const tries = (recordRetries.get(rec.id) || 0) + 1;
-          recordRetries.set(rec.id, tries);
-          log(`Record ${rec.idx + 1}: ${verifyRes.outcome} — ${verifyRes.reason}`, "Error");
-          if (tries > settings.maxRetries) {
-            processedKeys.add(rec.id);
-            state.reviewQueue.unshift({ ...state.currentInspection, status: "pending" });
-            state.reviews = state.reviewQueue.length;
-          }
-          continue;
-        }
-
-        if (verifyRes.action === "review") {
-          state.reviews++;
+        // Other represents mismatch/unverifiable speech; technical failures are handled separately.
+        const portalDecision = routeAccuracyDecision(verifyRes, sourceId, settings.autoMarkNo);
+        if (portalDecision.action === "unresolved") {
+          unresolvedKeys.add(rec.id);
+          state.unresolvedCount++;
           state.processed++;
           processedKeys.add(rec.id);
-          state.reviewQueue.unshift({ ...state.currentInspection, status: "pending" });
-          pushHistoryEntry({ ...verifyRes, id: rec.id, expected: rec.source }, settings.optInDetailedHistory);
-          log(`Record ${rec.idx + 1}: Sent to Review Queue [${verifyRes.outcome}] (${verifyRes.reason})`, "Review Needed");
-
-          if (sourceId === "swecha" && settings.pauseOnMismatch) {
-            paused = true;
-            state.isPaused = true;
-            emit("Paused for Review");
-            await waitWhilePaused();
-          }
+          pushHistoryEntry({ ...verifyRes, action: "unresolved", id: state.currentInspection.recordId, expected: rec.source }, settings.optInDetailedHistory);
+          log(`Record ${rec.idx + 1}: Left unresolved [${verifyRes.outcome}] — continuing (${verifyRes.reason})`, "Running");
           continue;
         }
 
-        // Apply confirmed automated decision ("yes" or "skip" [silent/noisy/music])
+        // Apply confirmed automated decision ("yes", "no", or "skip" [silent/noisy/music])
         const applied = await adapter.applyDecision(rec, {
-          action: verifyRes.action,
-          skipReason: verifyRes.skipReason,
+          ...portalDecision,
+          correctedTranscript: verifyRes.transcript,
         });
         if (!applied.ok) {
           state.failed++;
-          log(`Record ${rec.idx + 1}: Action not confirmed (${applied.error})`, "Error");
-          state.reviewQueue.unshift({ ...state.currentInspection, status: "pending", reason: applied.error });
-          state.reviews = state.reviewQueue.length;
-          processedKeys.add(rec.id);
+          const tries = (recordRetries.get(rec.id) || 0) + 1;
+          recordRetries.set(rec.id, tries);
+          log(`Record ${rec.idx + 1}: Action not confirmed (${applied.error}); continuing`, "Error");
+          if (tries > settings.maxRetries) { processedKeys.add(rec.id); unresolvedKeys.add(rec.id); state.unresolvedCount++; }
           continue;
         }
 
@@ -639,51 +655,64 @@ async function runAutomation(opts = {}) {
         if (verifyRes.action === "yes") {
           state.yes++;
           log(`Record ${rec.idx + 1}: Yes [${verifyRes.timings.totalMs}ms, score ${Math.round((verifyRes.matchScore || 0) * 100)}%]`, "Running");
+        } else if (verifyRes.action === "no" || portalDecision.skipReason === "other") {
+          state.noCount++;
+          if (sourceId === "swecha") state.other++;
+          log(`Record ${rec.idx + 1}: No [${verifyRes.timings.totalMs}ms] (${verifyRes.reason})`, "Running");
         } else {
           const sr = verifyRes.skipReason;
           if (sr && Object.prototype.hasOwnProperty.call(state, sr)) state[sr]++;
           log(`Record ${rec.idx + 1}: Skipped [${sr}] (${verifyRes.outcome})`, "Running");
         }
-        pushHistoryEntry({ ...verifyRes, id: rec.id, expected: rec.source }, settings.optInDetailedHistory);
+        pushHistoryEntry({ ...verifyRes, action: portalDecision.action, id: state.currentInspection.recordId, expected: rec.source }, settings.optInDetailedHistory);
       }
 
+      await Promise.allSettled(prefetchCache.values());
       if (stopRequested) break;
+      if (diagnosticMode) { log("Read-only diagnostic finished.", "Completed"); break; }
+      if (records.some(r => !r.processed && r.source && !processedKeys.has(r.id))) continue;
       if (sourceId === "local-files") {
-        log("All imported local audio records processed.", "Completed");
+        log(unresolvedKeys.size ? "Local verification ended with unresolved records." : "All imported local audio records processed.", "Completed");
         break;
       }
 
-      const batchStep = await swechaAdapter.advanceOrSubmitBatch(settings.autoSubmitBatches);
+      const batchStep = await swechaAdapter.advanceOrSubmitBatch(settings.autoSubmitBatches && unresolvedKeys.size === 0);
       if (batchStep.action === "next" || batchStep.action === "jumped") {
-        await sleep(350);
+        await sleep(50);
         continue;
       }
       if (batchStep.action === "submit") {
         if (batchStep.submitted) {
           processedKeys.clear();
+          unresolvedKeys.clear();
+          afterSubmit = true;
+          recordRetries.clear();
           state.batches++;
           log(`Batch #${state.batches} submission confirmed! Loading next batch...`, "Submitted Batch");
-          await sleep(2500);
+          if (reachedBatchLimit(settings.batchLimit, state.batches)) { log("Configured batch limit reached.", "Completed"); break; }
         } else {
           log(`Batch submission not confirmed (${batchStep.error || "timeout"}); waiting safely...`, "Submission Check");
-          await sleep(1500);
+          break;
         }
         continue;
       }
       if (batchStep.action === "submit-paused") {
+        if (unresolvedKeys.size) { log("Batch has unresolved records; not submitted.", "Stopped"); break; }
         log("Batch ready to submit (auto-submit disabled in Settings).", "Paused");
         paused = true;
         state.isPaused = true;
         await waitWhilePaused();
         continue;
       }
-      await sleep(1000);
+      await sleep(250);
     }
 
     if (stopRequested) log("Stopped.", "Stopped");
   } catch (err) {
     log(`Error: ${err.message || err}`, "Error");
   } finally {
+    controller.abort();
+    if (runAbort === controller) runAbort = null;
     running = false;
     paused = false;
     state.isRunning = false;
@@ -786,9 +815,18 @@ ipcMain.handle("model:status", (event) => {
 
 ipcMain.handle("model:install", async (event) => {
   assertTrustedSender(event);
+  if (running) throw new Error("Stop active verification before repairing the model.");
   return installOrRepairTeluguModel((p) => {
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("model:progress", p);
   });
+});
+
+ipcMain.handle("model:import", async (event) => {
+  assertTrustedSender(event);
+  if (running) throw new Error("Stop active verification before importing a model.");
+  const selected = await dialog.showOpenDialog(mainWin, { title: "Import Telugu model ZIP", properties: ["openFile"], filters: [{ name: "Model archive", extensions: ["zip"] }] });
+  if (selected.canceled || !selected.filePaths[0]) return { canceled: true };
+  return installOrRepairTeluguModel(p => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("model:progress", p); }, { archivePath: selected.filePaths[0] });
 });
 
 ipcMain.handle("privacy:get", (event) => {
@@ -808,8 +846,21 @@ ipcMain.handle("privacy:clear-logs", (event) => {
   return privacyStore.clearLogs();
 });
 
+ipcMain.handle("audio:preview", (event, id) => {
+  assertTrustedSender(event);
+  if (!previewPcm || id !== previewId) return null;
+  const wav = Buffer.alloc(44 + previewPcm.length * 2);
+  wav.write("RIFF", 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+  for (let i = 0; i < previewPcm.length; i++) wav.writeInt16LE(Math.round(Math.max(-1, Math.min(1, previewPcm[i] || 0)) * 32767), 44 + i * 2);
+  return "data:audio/wav;base64," + wav.toString("base64");
+});
+
 ipcMain.handle("privacy:clear-temp", (event) => {
   assertTrustedSender(event);
+  previewPcm = null; previewId = null;
   if (state.currentInspection) state.currentInspection.waveform = [];
   emit();
   return privacyStore.clearTempAudio();
@@ -943,36 +994,11 @@ ipcMain.handle("runner:stop", (event) => {
   assertTrustedSender(event);
   if (!stopRequested) {
     stopRequested = true;
+    runAbort?.abort();
     paused = false;
-    callWorker("cancel", {}).catch(() => {});
+    if (worker && state.verificationMode === "verify") callWorker("cancel", {}).catch(() => {});
     log("Stopping cleanly...", "Stopping");
   }
-  return { ok: true };
-});
-
-ipcMain.handle("review:resolve", async (event, payload) => {
-  assertTrustedSender(event);
-  const { recordId, decision, skipReason } = payload || {};
-  const item = state.reviewQueue.find((r) => r.recordId === recordId);
-  if (!item) return { ok: false, error: "Review item not found" };
-
-  if (decision === "yes" || decision === "skip") {
-    const adapter = registry.get(item.sourceId || "swecha");
-    const rec = {
-      id: item.recordId,
-      idx: item.idx,
-      audioSrc: item.remoteAudioSrc || "",
-      source: item.expected,
-    };
-    const res = await adapter.applyDecision(rec, { action: decision, skipReason });
-    if (!res.ok) return res;
-    if (decision === "yes") state.yes++;
-    else if (skipReason && Object.prototype.hasOwnProperty.call(state, skipReason)) state[skipReason]++;
-  }
-
-  state.reviewQueue = state.reviewQueue.filter((r) => r.recordId !== recordId);
-  state.reviews = state.reviewQueue.length;
-  emit();
   return { ok: true };
 });
 

@@ -10,6 +10,7 @@ const { pipeline } = require("stream/promises");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const manifest = require("./model-manifest.json");
+const { version: appVersion } = require("../package.json");
 
 const execFileAsync = promisify(execFile);
 
@@ -21,20 +22,18 @@ function getWritableModelCacheRoot() {
   return root;
 }
 
-function resolveTeluguModelDir() {
-  const candidates = [
+function modelCandidates() {
+  return [
     process.resourcesPath ? path.join(process.resourcesPath, "models", manifest.localDirName) : "",
     path.join(getWritableModelCacheRoot(), manifest.localDirName),
     path.resolve(__dirname, "..", "models", manifest.localDirName),
   ].filter(Boolean);
+}
 
-  for (const c of candidates) {
-    if (fs.existsSync(path.join(c, "onnx", "encoder_model_quantized.onnx")) &&
-        fs.existsSync(path.join(c, "onnx", "decoder_model_merged_quantized.onnx"))) {
-      return c;
-    }
-  }
-  return path.join(getWritableModelCacheRoot(), manifest.localDirName);
+function resolveTeluguModelDir() {
+  const candidates = modelCandidates();
+  return candidates.find(dir => checkModelDir(dir, false).valid) ||
+    candidates.find(dir => fs.existsSync(dir)) || path.join(getWritableModelCacheRoot(), manifest.localDirName);
 }
 
 function sha256FileSync(filePath) {
@@ -52,8 +51,7 @@ function sha256FileSync(filePath) {
   return h.digest("hex");
 }
 
-function verifyModelInstallation({ checkHashes = false } = {}) {
-  const dir = resolveTeluguModelDir();
+function checkModelDir(dir, checkHashes = false) {
   if (!fs.existsSync(dir)) {
     return { installed: false, valid: false, modelDir: dir, missingFiles: manifest.files.map((f) => f.file), mismatchedFiles: [] };
   }
@@ -70,7 +68,7 @@ function verifyModelInstallation({ checkHashes = false } = {}) {
       mismatchedFiles.push({ file: entry.file, reason: `size ${stat.size} != ${entry.size}` });
       continue;
     }
-    if (checkHashes && entry.sha256 && entry.sha256.length === 64) {
+    if (checkHashes) {
       const actual = sha256FileSync(fp);
       if (actual !== entry.sha256) {
         mismatchedFiles.push({ file: entry.file, reason: "sha256 mismatch" });
@@ -86,53 +84,132 @@ function verifyModelInstallation({ checkHashes = false } = {}) {
   };
 }
 
-async function installOrRepairTeluguModel(onProgress) {
-  const targetParent = getWritableModelCacheRoot();
-  const targetDir = path.join(targetParent, manifest.localDirName);
-  const zipDest = path.join(os.tmpdir(), "vaniverify-model-whisper-telugu-base.zip");
+function verifyModelInstallation({ checkHashes = false } = {}) {
+  const candidates = modelCandidates();
+  const checks = [];
+  for (const dir of candidates) { const check = checkModelDir(dir, checkHashes); if (check.valid) return check; checks.push(check); }
+  return checks.find(c => c.valid) || checks.find(c => c.installed) ||
+    checkModelDir(path.join(getWritableModelCacheRoot(), manifest.localDirName), checkHashes);
+}
 
-  onProgress?.({ stage: "downloading", pct: 0, message: `Downloading ${manifest.modelId}...` });
-  const res = await fetch(manifest.archiveUrl);
-  if (!res.ok) {
-    throw new Error(`Model archive download failed (HTTP ${res.status}). Download ${manifest.archiveUrl} manually or use the standard offline installer.`);
-  }
-  const total = Number(res.headers.get("content-length") || 0);
-  let received = 0;
-  let lastPct = -1;
-  const reader = Readable.fromWeb(res.body);
-  reader.on("data", (chunk) => {
-    received += chunk.length;
-    if (total > 0) {
-      const pct = Math.min(90, Math.round((received / total) * 90));
-      if (pct !== lastPct) {
-        lastPct = pct;
-        onProgress?.({ stage: "downloading", pct, received, total });
-      }
-    }
+const archiveName = manifest.archiveName;
+function getModelArchiveUrls({ version = appVersion, mirrorUrls = manifest.backupArchiveUrls || [], envMirror = process.env.VANIVERIFY_MODEL_MIRROR_URL } = {}) {
+  const mirrors = [...mirrorUrls, envMirror].filter(value => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && url.host === "huggingface.co" && !url.username && !url.password &&
+        url.pathname.includes("/resolve/") && url.pathname.endsWith("/" + archiveName);
+    } catch { return false; }
   });
-  await pipeline(reader, fs.createWriteStream(zipDest));
+  return [...new Set([
+    `https://github.com/Nimbuuuuu/VaniVerify/releases/download/v${version}/${archiveName}`,
+    "https://github.com/Nimbuuuuu/VaniVerify/releases/latest/download/" + archiveName,
+    manifest.archiveUrl,
+    ...mirrors,
+  ])];
+}
 
-  onProgress?.({ stage: "extracting", pct: 92, message: "Extracting verified ONNX weights..." });
-  if (fs.existsSync(targetDir)) {
-    fs.rmSync(targetDir, { recursive: true, force: true });
+async function importModelArchive(archivePath, onProgress) {
+  const root = getWritableModelCacheRoot();
+  const target = path.join(root, manifest.localDirName);
+  const staging = fs.mkdtempSync(path.join(root, ".model-install-"));
+  let backup = null;
+  try {
+    onProgress?.({ stage: "extracting", pct: 92, message: "Extracting local model archive..." });
+    const listing = await execFileAsync(process.platform === "win32" ? "tar.exe" : "unzip", process.platform === "win32" ? ["-tf", archivePath] : ["-Z1", archivePath], { windowsHide: true, timeout: 30000, maxBuffer: 1024 * 1024 });
+    const files = new Set(manifest.files.map(f => f.file));
+    for (const raw of listing.stdout.split(/\r?\n/).filter(Boolean)) {
+      const name = raw.replace(/^\.\//, "").replace(new RegExp("^" + manifest.localDirName + "/"), "");
+      if (name === "" || name === "onnx/") continue;
+      if (!files.has(name)) throw new Error("Unexpected file path in model archive: " + raw);
+    }
+    // Use OS archive tooling and an isolated staging directory. Never replace a working model before checking all files.
+    if (process.platform === "win32") {
+      await execFileAsync("tar.exe", ["-xf", archivePath, "-C", staging], { windowsHide: true, timeout: 180000 });
+    } else {
+      await execFileAsync("unzip", ["-q", archivePath, "-d", staging], { timeout: 180000 });
+    }
+    const modelDir = fs.existsSync(path.join(staging, manifest.localDirName)) ? path.join(staging, manifest.localDirName) : staging;
+    onProgress?.({ stage: "verifying", pct: 96, message: "Checking all model file hashes..." });
+    const check = checkModelDir(modelDir, true);
+    if (!check.valid) throw new Error("Model archive integrity check failed: " + JSON.stringify(check.missingFiles.concat(check.mismatchedFiles)));
+    // Copy only manifest files, not other files supplied by the archive.
+    const prepared = fs.mkdtempSync(path.join(root, ".model-ready-"));
+    try {
+      for (const entry of manifest.files) {
+        const out = path.join(prepared, entry.file);
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        fs.copyFileSync(path.join(modelDir, entry.file), out);
+      }
+      if (fs.existsSync(target)) {
+        backup = path.join(root, ".model-backup-" + crypto.randomUUID());
+        fs.renameSync(target, backup);
+      }
+      try { fs.renameSync(prepared, target); }
+      catch (error) { if (backup && !fs.existsSync(target)) { fs.renameSync(backup, target); backup = null; } throw error; }
+      if (backup) { fs.rmSync(backup, { recursive: true, force: true }); backup = null; }
+    } finally {
+      if (fs.existsSync(prepared)) fs.rmSync(prepared, { recursive: true, force: true });
+    }
+    onProgress?.({ stage: "ready", pct: 100, message: "Model installed and verified." });
+    return checkModelDir(target, false);
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
   }
-  fs.mkdirSync(targetDir, { recursive: true });
-  if (process.platform === "win32") {
-    await execFileAsync(
-      "powershell.exe",
-      ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${zipDest.replace(/'/g, "''")}' -DestinationPath '${targetParent.replace(/'/g, "''")}' -Force`],
-      { windowsHide: true, timeout: 120000 }
-    );
-  }
-  fs.rmSync(zipDest, { force: true });
+}
 
-  onProgress?.({ stage: "verifying", pct: 96, message: "Verifying file integrity..." });
-  const check = verifyModelInstallation({ checkHashes: true });
-  if (!check.valid) {
-    throw new Error(`Model integrity verification failed: ${JSON.stringify(check.missingFiles.concat(check.mismatchedFiles))}`);
-  }
-  onProgress?.({ stage: "ready", pct: 100, message: "Model installed and verified." });
-  return check;
+let installInFlight = null;
+async function installOrRepairTeluguModel(onProgress, options = {}) {
+  if (installInFlight) return installInFlight;
+  installInFlight = (async () => {
+    if (options.archivePath) return importModelArchive(options.archivePath, onProgress);
+    const existing = verifyModelInstallation({ checkHashes: true });
+    if (existing.valid) { onProgress?.({ stage: "ready", pct: 100, message: "Existing model verified." }); return existing; }
+    const localArchives = [
+      path.join(path.dirname(process.execPath), archiveName),
+      path.resolve(__dirname, "..", "release", archiveName),
+      path.join(os.homedir(), "Downloads", archiveName),
+    ];
+    const errors = [];
+    for (const file of localArchives) {
+      if (!fs.existsSync(file)) continue;
+      try { return await importModelArchive(file, onProgress); }
+      catch (err) { errors.push("Local archive: " + err.message); }
+    }
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "vaniverify-model-"));
+    const zipDest = path.join(folder, archiveName);
+    try {
+      for (const url of getModelArchiveUrls()) {
+        if (options.signal?.aborted) throw new Error("CANCELLED");
+        try {
+          const host = new URL(url).hostname;
+          onProgress?.({ stage: "downloading", pct: 0, message: `Downloading the verified model from ${host}...` });
+          const res = await fetch(url, { signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(1800000)]) : AbortSignal.timeout(1800000) });
+          if (!res.ok) { await res.body?.cancel(); throw new Error("HTTP " + res.status); }
+          if (!res.body) throw new Error("Empty model download");
+          const total = Number(res.headers.get("content-length") || 0);
+          let received = 0, lastPct = -1;
+          const reader = Readable.fromWeb(res.body);
+          reader.on("data", chunk => {
+            received += chunk.length;
+            if (received > manifest.totalBytes * 2) reader.destroy(new Error("Model archive exceeds allowed size"));
+            if (total > 0) {
+              const pct = Math.min(90, Math.round(received / total * 90));
+              if (pct !== lastPct) { lastPct = pct; onProgress?.({ stage: "downloading", pct, received, total }); }
+            }
+          });
+          await pipeline(reader, fs.createWriteStream(zipDest), { signal: options.signal });
+          return await importModelArchive(zipDest, onProgress);
+        } catch (err) {
+          if (options.signal?.aborted) throw err;
+          errors.push(new URL(url).hostname + ": " + err.message);
+          fs.rmSync(zipDest, { force: true });
+        }
+      }
+      throw new Error("Model archive unavailable (" + errors.join("; ") + "). Use Import Model ZIP with " + archiveName + ", or install the full offline edition. Fast Verify does not require this model.");
+    } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+  })();
+  try { return await installInFlight; } finally { installInFlight = null; }
 }
 
 const MODEL_CATALOG = {
@@ -192,6 +269,9 @@ module.exports = {
   getWritableModelCacheRoot,
   resolveTeluguModelDir,
   verifyModelInstallation,
+  checkModelDir,
+  importModelArchive,
+  getModelArchiveUrls,
   installOrRepairTeluguModel,
   selectModelConfig,
 };

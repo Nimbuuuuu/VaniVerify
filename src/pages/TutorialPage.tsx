@@ -1,14 +1,14 @@
-export function TutorialPage() {
+export function TutorialPage({ onReplayOnboarding, disabled }: { onReplayOnboarding: () => void; disabled: boolean }) {
   return (
     <div className="flex-1 rounded-2xl border border-teal-950/60 bg-[#0b141a] p-5 space-y-4 overflow-y-auto text-xs text-slate-300 leading-relaxed">
-      <h2 className="text-base font-bold text-white">VaniVerify Quick Start Guide</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-bold text-white">VaniVerify Quick Start Guide</h2><button disabled={disabled} onClick={onReplayOnboarding} className="rounded-lg border border-teal-800 px-3 py-1.5 text-teal-300 disabled:opacity-50">Replay Onboarding</button></div>
 
       <div className="rounded-xl bg-[#060b0f] border border-slate-800 p-4 space-y-2">
         <h3 className="text-sm font-bold text-emerald-400">Mode A: Swecha Corpus Proofreading</h3>
         <p>1. Click <strong>Show Browser</strong> in the top bar or sidebar and sign into your official Swecha Corpus account.</p>
-        <p>2. Select <strong>Two-Pass Verify</strong> (recommended) or <strong>Fast Verify</strong> (single-pass ASR + critical safeguards), plus your strictness level.</p>
-        <p>3. Click <strong>Start</strong>. Mismatches, missing/repeated words, or uncertain transcriptions are sent to the <strong>Review Queue</strong> so dataset accuracy stays clean.</p>
-        <p>4. Use <strong>Pause</strong>, <strong>Resume</strong>, or <strong>Stop</strong> anytime.</p>
+        <p>2. Select <strong>Fast Verify</strong> (automatic Yes without audio validation) or <strong>Accuracy Verify</strong> (local AI).</p>
+        <p>3. Click <strong>Start</strong>. Accuracy marks matches Yes and unverified speech No → Skip → Other. Confirmed silence, noise and music use their exact reasons.</p>
+        <p>4. Batches auto-submit and continue by default. Set a batch limit in Settings or use Pause, Resume, or Stop anytime.</p>
       </div>
 
       <div className="rounded-xl bg-[#060b0f] border border-slate-800 p-4 space-y-2">
@@ -20,7 +20,7 @@ export function TutorialPage() {
 
       <div className="rounded-xl bg-[#060b0f] border border-slate-800 p-4 space-y-2">
         <h3 className="text-sm font-bold text-amber-300">Critical Verification Safeguards</h3>
-        <p>Even in Lenient mode, VaniVerify blocks auto-approval if a recording has missing words, extra repeated words, numeric/decimal mismatches, date/time shifts, or negation changes.</p>
+        <p>In Accuracy Verify, even in Lenient mode, VaniVerify blocks auto-approval if a recording has missing words, extra repeated words, numeric/decimal mismatches, date/time shifts, or negation changes.</p>
       </div>
     </div>
   );

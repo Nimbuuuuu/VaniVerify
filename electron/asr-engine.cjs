@@ -103,10 +103,7 @@ async function loadPipelineWithFallback(modelId, dtype, preferredProvider, onLog
 }
 
 async function ensureModel(modelId, dtype = "q8", onLog) {
-  if (busyTimedOut) {
-    await disposeActiveModel();
-    busyTimedOut = false;
-  }
+  if (busyTimedOut) throw new Error("WORKER_RECYCLE_REQUIRED");
   if (activePipe && activeModelId === modelId) {
     return { pipe: activePipe, modelId: activeModelId, provider: activeProvider, coldStart: false };
   }
@@ -176,11 +173,11 @@ async function runSingleChunk(pipe, chunk, genOpts) {
     try {
       const tokCount = pipe.tokenizer.encode(text, { add_special_tokens: false }).length;
       if (tokCount >= genOpts.max_new_tokens - 4 && genOpts.max_new_tokens < 440) {
-        truncated = true;
         const expanded = Math.min(440, genOpts.max_new_tokens * 2);
         out = await pipe(chunk, { ...genOpts, max_new_tokens: expanded });
         text = String(out?.text || "").trim();
-      }
+        truncated = pipe.tokenizer.encode(text, { add_special_tokens: false }).length >= expanded - 4;
+      } else if (tokCount >= genOpts.max_new_tokens - 4) { truncated = true; }
     } catch {}
   }
   return { text, truncated };
@@ -212,7 +209,7 @@ async function transcribePcm16k(pcmArray, options = {}) {
     let anyTruncated = false;
 
     if (float32.length <= maxChunkSamples) {
-      const budget = maxNewTokens || Math.min(180, Math.max(64, Math.ceil(durationSec * 12)));
+      const budget = maxNewTokens || Math.min(240, Math.max(128, Math.ceil(durationSec * 18)));
       const res = await runSingleChunk(pipe, float32, {
         num_beams: numBeams,
         max_new_tokens: budget,

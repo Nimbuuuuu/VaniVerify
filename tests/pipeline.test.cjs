@@ -4,12 +4,22 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { getHardwareProfile } = require("../electron/hardware-profiler.cjs");
-const { selectModelConfig, MODES, verifyModelInstallation } = require("../electron/model-manager.cjs");
+const { selectModelConfig, MODES, verifyModelInstallation, getModelArchiveUrls, manifest } = require("../electron/model-manager.cjs");
 const { compareTeluguMulti } = require("../electron/telugu-comparator.cjs");
 const { isHighConfidenceMatch } = require("../electron/verification-engine.cjs");
 const { compareSemver, isTrustedUpdateUrl, parseLatestYmlSha512, selectReleaseAsset } = require("../electron/updater.cjs");
 const { PrivacySettingsStore, redactSensitiveText } = require("../electron/privacy-settings.cjs");
 const { LocalFilesAdapter } = require("../electron/adapters/local-files-adapter.cjs");
+
+test("Model downloads try the installed version and accept only HTTPS Hugging Face archive mirrors", () => {
+  const mirror = `https://huggingface.co/example/model/resolve/main/${manifest.archiveName}`;
+  const invalid = [`http://huggingface.co/example/model/resolve/main/${manifest.archiveName}`, `https://huggingface.co.example.com/example/model/resolve/main/${manifest.archiveName}`, "https://huggingface.co/vasista22/whisper-telugu-base/resolve/main/pytorch_model.bin"];
+  const urls = getModelArchiveUrls({ version: "3.1.0", mirrorUrls: [mirror, ...invalid], envMirror: mirror });
+  assert.equal(urls[0], `https://github.com/Nimbuuuuu/VaniVerify/releases/download/v3.1.0/${manifest.archiveName}`);
+  assert.equal(urls.at(-1), mirror);
+  assert.equal(urls.filter(url => url === mirror).length, 1);
+  assert.equal(invalid.some(url => urls.includes(url)), false);
+});
 
 test("hardware profiler caches results and verifies supported providers safely", async () => {
   const hw1 = await getHardwareProfile();

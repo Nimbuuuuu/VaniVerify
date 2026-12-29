@@ -14,7 +14,6 @@ import {
   FolderOpen,
 } from "lucide-react";
 import type {
-  QualityMode,
   RunnerState,
   SourceId,
   StrictnessMode,
@@ -27,20 +26,17 @@ interface Props {
   setSourceId: (s: SourceId) => void;
   verificationMode: VerificationMode;
   setVerificationMode: (m: VerificationMode) => void;
-  qualityMode: QualityMode;
-  setQualityMode: (q: QualityMode) => void;
   strictness: StrictnessMode;
   setStrictness: (s: StrictnessMode) => void;
   localCount: number;
   onImportManifest: () => void;
   onImportAudio: () => void;
-  onOpenReview: () => void;
 }
 
 function logColor(line: string): string {
   if (line.includes("Error:") || line.includes("FAILURE_PROTECTION")) return "text-rose-400";
   if (line.includes(": Yes")) return "text-emerald-400";
-  if (line.includes("Review Queue")) return "text-amber-300";
+  if (line.includes(": No") || line.includes("unresolved")) return "text-amber-300";
   if (line.includes(": Skipped")) return "text-sky-300";
   if (line.includes("Batch #")) return "text-teal-300";
   return "text-slate-300";
@@ -58,14 +54,11 @@ export function DashboardPage({
   setSourceId,
   verificationMode,
   setVerificationMode,
-  qualityMode,
-  setQualityMode,
   strictness,
   setStrictness,
   localCount,
   onImportManifest,
   onImportAudio,
-  onOpenReview,
 }: Props) {
   const logEndRef = useRef<HTMLDivElement>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -83,7 +76,7 @@ export function DashboardPage({
   }, [stats.startedAt, stats.isRunning]);
 
   const totalSkip = stats.noisy + stats.silent + stats.music + stats.other;
-  const sessionSec = stats.isRunning ? elapsedSec : stats.perf?.sessionDurationSec || 0;
+  const sessionSec = stats.startedAt ? elapsedSec || stats.perf?.sessionDurationSec || 0 : 0;
 
   return (
     <div className="flex-1 flex flex-col gap-3 overflow-y-auto pr-0.5">
@@ -109,32 +102,23 @@ export function DashboardPage({
 
           <select
             aria-label="Verification Mode"
-            value={verificationMode}
+            value={sourceId === "local-files" || verificationMode === "verify" ? "accuracy" : "fast"}
             disabled={stats.isRunning}
-            onChange={(e) => setVerificationMode(e.target.value as VerificationMode)}
+            onChange={(e) => {
+              const mode = e.target.value;
+              setVerificationMode(mode === "fast" ? "fast-verify" : "verify");
+            }}
+            title="Fast: unverified Yes automation; Accuracy: local AI verification"
             className="rounded-xl bg-[#060b0f] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 disabled:opacity-50"
           >
-            <option value="verify">Two-Pass Verify</option>
-            <option value="fast-verify">Fast Verify (1-Pass + Safeguards)</option>
-          </select>
-
-          <select
-            aria-label="Quality Profile"
-            value={qualityMode}
-            disabled={stats.isRunning}
-            onChange={(e) => setQualityMode(e.target.value as QualityMode)}
-            className="rounded-xl bg-[#060b0f] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 disabled:opacity-50"
-          >
-            <option value="AUTO">Hardware: AUTO</option>
-            <option value="FAST">FAST</option>
-            <option value="BALANCED">BALANCED</option>
-            <option value="ACCURACY">ACCURACY</option>
+            <option value="fast" disabled={sourceId === "local-files"}>Fast Verify</option>
+            <option value="accuracy">Accuracy Verify</option>
           </select>
 
           <select
             aria-label="Match Strictness"
             value={strictness}
-            disabled={stats.isRunning}
+            disabled={stats.isRunning || verificationMode === "fast-verify"}
             onChange={(e) => setStrictness(e.target.value as StrictnessMode)}
             className="rounded-xl bg-[#060b0f] border border-slate-800 px-2.5 py-1.5 text-xs text-slate-200 disabled:opacity-50"
           >
@@ -168,7 +152,7 @@ export function DashboardPage({
                 window.vani.startRunner({
                   sourceId,
                   verificationMode,
-                  qualityMode,
+                  qualityMode: "ACCURACY",
                   strictness,
                 })
               }
@@ -196,6 +180,8 @@ export function DashboardPage({
         </div>
       </div>
 
+      {sourceId === "swecha" && verificationMode === "fast-verify" && <div className="text-xs text-amber-300 bg-amber-500/10 rounded-lg px-3 py-2">Fast Verify marks Yes without checking audio. Use only for records already validated or when unverified approval is authorized.</div>}
+
       {/* Metrics Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
         <div className="rounded-xl border border-teal-950/60 bg-[#0b141a] p-3">
@@ -209,32 +195,26 @@ export function DashboardPage({
 
         <div className="rounded-xl border border-teal-950/60 bg-[#0b141a] p-3">
           <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>Verified Matches</span>
+            <span>{stats.verificationMode === "fast-verify" ? "Marked Yes (unverified)" : "Verified Matches"}</span>
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
           </div>
           <div className="text-xl font-bold text-white mt-1">{stats.yes}</div>
           <div className="text-[11px] text-slate-500 mt-0.5">Processed: {stats.processed}</div>
         </div>
 
-        <button
-          onClick={onOpenReview}
-          className="text-left rounded-xl border border-teal-950/60 hover:border-amber-500/40 bg-[#0b141a] p-3 transition cursor-pointer"
-        >
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>Pending Reviews</span>
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-          </div>
-          <div className="text-xl font-bold text-amber-300 mt-1">{stats.reviews}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Failed: {stats.failed}</div>
-        </button>
+        <div className="rounded-xl border border-teal-950/60 bg-[#0b141a] p-3">
+          <div className="flex items-center justify-between text-[11px] text-slate-400"><span>Marked No</span><AlertTriangle className="w-3.5 h-3.5 text-amber-400" /></div>
+          <div className="text-xl font-bold text-amber-300 mt-1">{stats.noCount}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">Unresolved: {stats.unresolvedCount} · Failed: {stats.failed}</div>
+        </div>
 
         <div className="rounded-xl border border-teal-950/60 bg-[#0b141a] p-3">
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             <span>Skips & Batches</span>
             <SkipForward className="w-3.5 h-3.5 text-sky-400" />
           </div>
-          <div className="text-xl font-bold text-sky-300 mt-1">{totalSkip} / {stats.batches}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">N:{stats.noisy} S:{stats.silent} M:{stats.music}</div>
+          <div className="text-xl font-bold text-sky-300 mt-1">{totalSkip} / {stats.batches}{stats.batchLimit > 0 ? ` of ${stats.batchLimit}` : ""}</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">N:{stats.noisy} S:{stats.silent} M:{stats.music} O:{stats.other}</div>
         </div>
       </div>
 
@@ -248,8 +228,8 @@ export function DashboardPage({
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono">
-          <span>Avg: {stats.perf?.avgTotalMs ?? 0}ms</span>
-          <span>Speed: {stats.perf?.recordsPerMin ?? 0} rec/min</span>
+          <span>Avg: {stats.verificationMode === "fast-verify" ? Math.round(stats.fastTotalMs / Math.max(1, stats.fastApproved)) : stats.perf?.avgTotalMs ?? 0}ms</span>
+          <span>Speed: {stats.verificationMode === "fast-verify" ? Math.round(stats.processed * 60 / Math.max(1, sessionSec)) : stats.perf?.recordsPerMin ?? 0} rec/min</span>
           <span>Time: {formatDuration(sessionSec)}</span>
         </div>
       </div>

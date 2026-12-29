@@ -16,6 +16,7 @@
   <div id="cards"></div>
   <div style="margin-top:12px;">
     <button id="next-btn" type="button">Next</button>
+    <button id="load-btn" type="button" class="hidden">Load batch</button>
     <button id="submit-btn" type="button" disabled>Submit all 2</button>
   </div>
 
@@ -25,6 +26,7 @@
       { idx: 1, sentence: "నేను ఈరోజు పాఠశాలకు వెళ్తున్నాను", audio: "/audio/tone.wav" }
     ];
     let activePage = 0;
+    let batchNumber = 0;
     const actioned = {};
 
     function render() {
@@ -59,6 +61,7 @@
 
       const aud = document.createElement("audio");
       aud.controls = true;
+      aud.preload = "none";
       aud.src = rec.audio;
       card.appendChild(aud);
 
@@ -114,8 +117,17 @@
     };
     document.getElementById("submit-btn").onclick = () => {
       document.getElementById("status-banner").innerText = "Batch submitted successfully!";
-      document.getElementById("cards").innerHTML = "<p>No audio records needing ASR proofreading.</p>";
+      // Keep the old processed card visible until the next batch loads, as the real portal does.
       document.getElementById("submit-btn").disabled = true;
+      document.getElementById("next-btn").disabled = true;
+      setTimeout(() => document.getElementById("load-btn").classList.remove("hidden"), 1000);
+    };
+    document.getElementById("load-btn").onclick = () => {
+      batchNumber++; activePage = 0;
+      for (const key of Object.keys(actioned)) delete actioned[key];
+      document.getElementById("status-banner").innerText = "Batch " + (batchNumber + 1);
+      document.getElementById("load-btn").classList.add("hidden");
+      render();
     };
     render();
   </script>

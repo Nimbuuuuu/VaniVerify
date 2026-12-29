@@ -4,10 +4,11 @@ import type { PrivacySettings, StorageInfo, UpdateCheckResult, UpdateProgress } 
 
 interface Props {
   isRunning: boolean;
+  onReplayOnboarding: () => void;
   onSettingsUpdated?: (s: PrivacySettings) => void;
 }
 
-export function SettingsPage({ isRunning, onSettingsUpdated }: Props) {
+export function SettingsPage({ isRunning, onSettingsUpdated, onReplayOnboarding }: Props) {
   const [settings, setSettings] = useState<PrivacySettings | null>(null);
   const [storage, setStorage] = useState<StorageInfo | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
@@ -86,7 +87,7 @@ export function SettingsPage({ isRunning, onSettingsUpdated }: Props) {
       {/* Preferences */}
       {settings && (
         <div className="rounded-2xl border border-teal-950/70 bg-[#0b141a] p-4 space-y-3">
-          <h2 className="text-sm font-bold text-white">Verification Preferences</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-bold text-white">Verification Preferences</h2><button disabled={isRunning} onClick={onReplayOnboarding} className="rounded-lg border border-teal-800 px-3 py-1.5 text-xs text-teal-300 disabled:opacity-50">Replay Onboarding</button></div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <label className="flex items-center justify-between rounded-xl bg-[#060b0f] border border-slate-800 px-3 py-2.5">
               <span>Check for GitHub updates on startup</span>
@@ -97,12 +98,12 @@ export function SettingsPage({ isRunning, onSettingsUpdated }: Props) {
               />
             </label>
             <label className="flex items-center justify-between rounded-xl bg-[#060b0f] border border-slate-800 px-3 py-2.5">
-              <span>Pause Swecha automation on Mismatch / Review</span>
+              <span>Automatically mark detected mismatches as No</span>
               <input
                 type="checkbox"
                 disabled={isRunning}
-                checked={settings.pauseOnMismatch}
-                onChange={(e) => savePatch({ pauseOnMismatch: e.target.checked })}
+                checked={settings.autoMarkNo}
+                onChange={(e) => savePatch({ autoMarkNo: e.target.checked })}
               />
             </label>
             <label className="flex items-center justify-between rounded-xl bg-[#060b0f] border border-slate-800 px-3 py-2.5">
@@ -113,6 +114,10 @@ export function SettingsPage({ isRunning, onSettingsUpdated }: Props) {
                 checked={settings.autoSubmitBatches}
                 onChange={(e) => savePatch({ autoSubmitBatches: e.target.checked })}
               />
+            </label>
+            <label className="flex items-center justify-between gap-2 rounded-xl bg-[#060b0f] border border-slate-800 px-3 py-2.5">
+              <span>Stop after batches (0 = unlimited)</span>
+              <input aria-label="Batch limit" type="number" min={0} max={100000} disabled={isRunning} value={settings.batchLimit} onChange={e => savePatch({ batchLimit: Number(e.target.value) })} className="w-20 rounded-md bg-slate-900 border border-slate-700 px-2 py-1 text-right" />
             </label>
             <label className="flex items-center justify-between rounded-xl bg-[#060b0f] border border-slate-800 px-3 py-2.5">
               <span>Opt into detailed transcript history in RAM/CSV</span>

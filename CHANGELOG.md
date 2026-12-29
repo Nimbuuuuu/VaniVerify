@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.1.0] - Unreleased
+
+- Removed the review queue and pending-review dashboard card.
+- Accuracy Verify routes mismatches and unverifiable speech through No → Skip → Other on Swecha; confirmed non-speech uses its specific reason.
+- Fast Verify restores model-free Swecha Yes automation; only Accuracy Verify runs the local speech model. Auto-submit continues to the next batch by default, with an optional batch limit.
+- Added replayable first-run onboarding and on-demand local audio previews.
+- Added safeguards for retries, incomplete transcripts, and unconfirmed submissions.
+- Fast Verify no longer blocks per card on the confirmation timeout; delayed portal responses are reconciled after clicks. Both modes wait for new batches instead of treating stale completed cards as stalled progress.
+- Model ZIP recovery works offline with checksum validation; releases require and include the model archive.
+
 ## [3.0.0] - 2026-12-29 — Free and Open Source Edition
 
 ### Breaking Changes

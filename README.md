@@ -14,10 +14,10 @@ VaniVerify is a free, MIT-licensed Windows desktop application that verifies Tel
 
 ## Key Features
 
-- **100% Local AI & DSP Pipeline:** Stereo-to-mono downmixing, conservative gain normalization, Hann-windowed spectral Voice Activity Detection (detects genuine silence, background noise, and music), and two-pass `vasista22/whisper-telugu-base` INT8 ONNX transcription.
+- **100% Local AI & DSP Pipeline:** Stereo-to-mono downmixing, conservative gain normalization, Hann-windowed spectral Voice Activity Detection (detects genuine silence, background noise, and music), and single- or two-pass `vasista22/whisper-telugu-base` INT8 ONNX transcription.
 - **Telugu Linguistic Safeguards:** Preserves aspirated consonants and vowel lengths (`క/ఖ`, `త/థ`, `అ/ఆ`), preserves decimals/dates/negatives/currencies (`3.14`, `-5.2`, `12/05/2026`), and blocks false approvals on missing words, repeated words, date changes, negation flips, and numeric mismatches.
 - **Adapter Architecture:** Built-in **Swecha Corpus** browser adapter (`persist:swecha` session partition) plus 100% offline **Local Audio Files** mode (CSV/JSON manifests + CSV/JSON result export).
-- **Review Queue & Verification Workspace:** Real audio playback, real PCM `<canvas>` waveforms, highlighted word alignment diffs (`−missing`, `+extra`, `substitutions`), WER/CER metrics, and human approval/skip controls.
+- **Verification Workspace:** On-demand local audio playback, PCM waveforms, word alignment diffs, and WER/CER metrics. No review queue.
 - **Privacy & Transparency:** Explicit controls in **Settings** to clear app logs, temporary audio, website sessions (confirmation required), and saved preferences, with documented network destinations.
 - **GitHub Releases Auto-Updater:** Streaming updater connected directly to `Nimbuuuuu/VaniVerify` GitHub Releases with SHA-512/SHA-256 verification and deferred install during active runs.
 
@@ -39,8 +39,8 @@ VaniVerify is a free, MIT-licensed Windows desktop application that verifies Tel
 
 ### Swecha Corpus Mode
 1. Click **Show Browser** and sign in directly on `corpus.swecha.org`.
-2. Choose **Two-Pass Verify** (or **Fast Verify** with single-pass ASR + safeguards), your Hardware Profile (`AUTO` / `FAST` / `BALANCED` / `ACCURACY`), and strictness (`Lenient` / `Balanced` / `Strict`).
-3. Click **Start**. Confirmed matches are marked automatically; mismatches or uncertain clips pause/queue in **Review Queue** instead of silently skipping.
+2. Choose Fast Verify (default, unverified Yes automation, Swecha only) or Accuracy Verify (local AI).
+3. Click **Start**. Fast Verify marks Yes without inspecting audio. Accuracy Verify marks matches Yes, mismatches and unverifiable speech No → Skip → Other, and confirmed non-speech with its exact reason. Completed Swecha batches auto-submit and continue until stopped or the batch limit is reached.
 
 ### Offline Local Files Mode
 1. Switch Source to **Source: Local Audio**.

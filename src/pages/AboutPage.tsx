@@ -13,7 +13,7 @@ export function AboutPage() {
       <div className="flex items-center gap-3">
         <img src="./logo.png" alt="VaniVerify" className="h-12 w-12 rounded-2xl shadow-lg" />
         <div>
-          <h2 className="text-lg font-bold text-white">VaniVerify v{info?.version || "3.0.0"}</h2>
+          <h2 className="text-lg font-bold text-white">VaniVerify v{info?.version || "3.1.0"}</h2>
           <p className="text-teal-300">Free & Open Source Edition ({info?.license || "MIT"} License)</p>
         </div>
       </div>

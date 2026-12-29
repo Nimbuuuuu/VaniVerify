@@ -126,8 +126,8 @@ class LocalFilesAdapter extends BaseSourceAdapter {
     return Boolean(record && record.audioPath && fs.existsSync(record.audioPath));
   }
 
-  async acquireAudio(record) {
-    const buf = await fs.promises.readFile(record.audioPath);
+  async acquireAudio(record, _retries, signal) {
+    const buf = await fs.promises.readFile(record.audioPath, { signal });
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   }
 

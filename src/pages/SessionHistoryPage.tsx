@@ -78,7 +78,7 @@ export function SessionHistoryPage({ history, perf }: Props) {
                   <tr key={`${h.id}-${i}`} className="hover:bg-slate-800/30">
                     <td className="px-3 py-2 font-mono text-slate-400">{h.ts.slice(11, 19)}</td>
                     <td className="px-3 py-2 font-semibold text-emerald-300">{h.outcome}</td>
-                    <td className="px-3 py-2 font-mono">{Math.round((h.matchScore || 0) * 100)}%</td>
+                    <td className="px-3 py-2 font-mono">{h.matchScore == null ? "—" : `${Math.round(h.matchScore * 100)}%`}</td>
                     <td className="px-3 py-2 font-mono text-slate-300">
                       {h.wordErrorRate ?? "-"} / {h.charErrorRate ?? "-"}
                     </td>

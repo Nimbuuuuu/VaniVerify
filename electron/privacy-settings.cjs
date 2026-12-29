@@ -10,11 +10,13 @@ const DEFAULT_SETTINGS = {
   autoCheckUpdates: true,
   defaultQualityMode: "AUTO",
   defaultStrictness: "balanced",
-  defaultVerificationMode: "verify",
+  defaultVerificationMode: "fast-verify",
   maxRetries: 2,
   optInDetailedHistory: false,
   autoSubmitBatches: true,
-  pauseOnMismatch: true,
+  batchLimit: 0,
+  autoMarkNo: true,
+  onboardingCompleted: false,
 };
 
 const NETWORK_DESTINATIONS = [
@@ -52,7 +54,9 @@ function sanitizeSettings(raw) {
     maxRetries: Math.max(0, Math.min(5, Number.isFinite(Number(input.maxRetries)) ? Math.round(Number(input.maxRetries)) : DEFAULT_SETTINGS.maxRetries)),
     optInDetailedHistory: Boolean(input.optInDetailedHistory),
     autoSubmitBatches: typeof input.autoSubmitBatches === "boolean" ? input.autoSubmitBatches : DEFAULT_SETTINGS.autoSubmitBatches,
-    pauseOnMismatch: typeof input.pauseOnMismatch === "boolean" ? input.pauseOnMismatch : DEFAULT_SETTINGS.pauseOnMismatch,
+    batchLimit: Math.max(0, Math.min(100000, Number.isFinite(Number(input.batchLimit)) ? Math.floor(Number(input.batchLimit)) : 0)),
+    autoMarkNo: typeof input.autoMarkNo === "boolean" ? input.autoMarkNo : DEFAULT_SETTINGS.autoMarkNo,
+    onboardingCompleted: Boolean(input.onboardingCompleted),
   };
 }
 

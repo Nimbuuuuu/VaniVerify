@@ -36,11 +36,11 @@ export function ModelManagerPage() {
     }
   }
 
-  async function handleInstallOrRepair() {
+  async function handleInstallOrRepair(importZip = false) {
     setInstalling(true);
     setError(null);
     try {
-      await window.vani.installModel();
+      if (importZip) await window.vani.importModel(); else await window.vani.installModel();
       await refresh();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Model installation failed");
@@ -76,13 +76,14 @@ export function ModelManagerPage() {
               </span>
             )}
             <button
-              onClick={handleInstallOrRepair}
+              onClick={() => handleInstallOrRepair()}
               disabled={installing}
               className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              {installing ? "Downloading..." : modelInfo?.status.valid ? "Re-verify / Repair" : "Install Model"}
+              {installing ? "Installing..." : modelInfo?.status.valid ? "Re-verify / Repair" : "Install Model"}
             </button>
+            <button onClick={() => handleInstallOrRepair(true)} disabled={installing} className="px-3 py-1.5 rounded-xl border border-slate-700 bg-[#060b0f] text-xs text-teal-300 font-semibold disabled:opacity-50">Import Model ZIP</button>
           </div>
         </div>
 

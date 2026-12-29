@@ -120,6 +120,24 @@ async function main() {
 
   // Evaluation split starts at index 20 (keeping 0..19 strictly reserved for calibration)
   const evalPool = rows.slice(20);
+  if (process.argv.includes("--fast-smoke")) {
+    const clips = evalPool.slice(0, 3);
+    if (clips.length !== 3) throw new Error("Need three evaluation clips");
+    const run = (row, mode, expected) => verifyAudioRecord({ pcm: readWavFloat32(row.wavPath), expectedText: expected, modelId: modelDir, dtype: "q8", strictness: "balanced", verificationMode: mode, qualityMode: "BALANCED", transcribeFn: transcribePcm16k });
+    await run(clips[0], "fast-verify", clips[0].text);
+    const report = [];
+    for (const [i, row] of clips.entries()) {
+      const expected = i === 1 ? clips[2].text : row.text;
+      for (const mode of (i % 2 ? ["verify", "fast-verify"] : ["fast-verify", "verify"])) {
+        const t = performance.now();
+        const result = await run(row, mode, expected);
+        const entry = { mode, clip: i, expected: i === 1 ? "mismatch" : "match", outcome: result.outcome, pass: result.passUsed, score: result.matchScore, reason: result.reason, ms: Math.round(performance.now() - t) };
+        console.log(JSON.stringify(entry)); report.push(entry);
+      }
+    }
+    for (const mode of ["fast-verify", "verify"]) console.log(mode, "mean ms", Math.round(report.filter(r=>r.mode===mode).reduce((sum,r)=>sum+r.ms,0)/clips.length));
+    return;
+  }
   const cases = [];
 
   // 55 normal matching real clips
@@ -212,8 +230,8 @@ async function main() {
   let totalAudioSec = 0;
   let peakRssMb = 0;
 
-  const metricsV3 = { tpMatch: 0, posTotal: 0, faMatch: 0, negTotal: 0, incorrectSkipOnSpeech: 0, reviewCount: 0, nonSpeechCorrect: 0, nonSpeechTotal: 0 };
-  const metricsV2 = { tpMatch: 0, posTotal: 0, faMatch: 0, negTotal: 0, incorrectSkipOnSpeech: 0, reviewCount: 0, nonSpeechCorrect: 0, nonSpeechTotal: 0 };
+  const metricsV3 = { tpMatch: 0, posTotal: 0, faMatch: 0, negTotal: 0, incorrectSkipOnSpeech: 0, unresolvedCount: 0, nonSpeechCorrect: 0, nonSpeechTotal: 0 };
+  const metricsV2 = { tpMatch: 0, posTotal: 0, faMatch: 0, negTotal: 0, incorrectSkipOnSpeech: 0, unresolvedCount: 0, nonSpeechCorrect: 0, nonSpeechTotal: 0 };
 
   for (let idx = 0; idx < cases.length; idx++) {
     const c = cases[idx];
@@ -240,7 +258,7 @@ async function main() {
       if ([OUTCOMES.CONFIRMED_SILENCE, OUTCOMES.CONFIRMED_NOISE, OUTCOMES.CONFIRMED_MUSIC].includes(res.outcome)) {
         metricsV3.incorrectSkipOnSpeech++;
       }
-      if (res.action === "review") metricsV3.reviewCount++;
+      if (res.action === "unresolved") metricsV3.unresolvedCount++;
       if (res.comparison) {
         werList.push(res.comparison.wordErrorRate);
         cerList.push(res.comparison.charErrorRate);
@@ -252,7 +270,7 @@ async function main() {
       if ([OUTCOMES.CONFIRMED_SILENCE, OUTCOMES.CONFIRMED_NOISE, OUTCOMES.CONFIRMED_MUSIC].includes(res.outcome)) {
         metricsV3.incorrectSkipOnSpeech++;
       }
-      if (res.action === "review") metricsV3.reviewCount++;
+      if (res.action === "unresolved") metricsV3.unresolvedCount++;
     } else {
       metricsV3.nonSpeechTotal++;
       metricsV2.nonSpeechTotal++;
@@ -297,14 +315,14 @@ async function main() {
       falseApprovalRate: `${metricsV3.faMatch}/${metricsV3.negTotal} (${((metricsV3.faMatch / metricsV3.negTotal) * 100).toFixed(1)}%)`,
       falseRejectionRate: `${metricsV3.posTotal - metricsV3.tpMatch}/${metricsV3.posTotal} (${(((metricsV3.posTotal - metricsV3.tpMatch) / metricsV3.posTotal) * 100).toFixed(1)}%)`,
       incorrectSkipOnSpeech: `${metricsV3.incorrectSkipOnSpeech}/${metricsV3.posTotal + metricsV3.negTotal}`,
-      manualReviewRate: `${metricsV3.reviewCount}/${cases.length} (${((metricsV3.reviewCount / cases.length) * 100).toFixed(1)}%)`,
+      unresolvedRate: `${metricsV3.unresolvedCount}/${cases.length} (${((metricsV3.unresolvedCount / cases.length) * 100).toFixed(1)}%)`,
       nonSpeechAccuracy: `${metricsV3.nonSpeechCorrect}/${metricsV3.nonSpeechTotal}`,
     },
     v210LogicOnSameTranscripts: {
       correctMatchRate: `${metricsV2.tpMatch}/${metricsV2.posTotal} (${((metricsV2.tpMatch / metricsV2.posTotal) * 100).toFixed(1)}%)`,
       falseApprovalRate: `${metricsV2.faMatch}/${metricsV2.negTotal} (${((metricsV2.faMatch / metricsV2.negTotal) * 100).toFixed(1)}%)`,
       incorrectSkipOtherRate: `${metricsV2.incorrectSkipOnSpeech}/${metricsV2.posTotal + metricsV2.negTotal}`,
-      manualReviewRate: "0% (all skipped to other)",
+      unresolvedRate: "0% (all skipped to other)",
       nonSpeechAccuracy: `${metricsV2.nonSpeechCorrect}/${metricsV2.nonSpeechTotal}`,
     },
   };

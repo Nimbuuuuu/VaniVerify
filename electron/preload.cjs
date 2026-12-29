@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("vani", {
   rerunHardware: () => ipcRenderer.invoke("hw:rerun"),
   getModelStatus: () => ipcRenderer.invoke("model:status"),
   installModel: () => ipcRenderer.invoke("model:install"),
+  importModel: () => ipcRenderer.invoke("model:import"),
   onModelProgress: (cb) => onChannel("model:progress", cb),
 
   getPrivacySettings: () => ipcRenderer.invoke("privacy:get"),
@@ -42,10 +43,10 @@ contextBridge.exposeInMainWorld("vani", {
   pauseRunner: () => ipcRenderer.invoke("runner:pause"),
   resumeRunner: () => ipcRenderer.invoke("runner:resume"),
   stopRunner: () => ipcRenderer.invoke("runner:stop"),
-  resolveReviewItem: (payload) => ipcRenderer.invoke("review:resolve", payload),
   getState: () => ipcRenderer.invoke("runner:state"),
   onRunnerUpdate: (cb) => onChannel("runner:update", cb),
 
+  getAudioPreview: (id) => ipcRenderer.invoke("audio:preview", id),
   onDecodeRequest: (cb) => onChannel("audio:decode-request", cb),
   sendDecodedPcm: (id, pcmBytes, error) => {
     ipcRenderer.send("audio:decode-result", { id, pcmBytes, error });

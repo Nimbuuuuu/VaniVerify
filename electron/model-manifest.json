@@ -5,12 +5,13 @@
   "license": "Apache-2.0",
   "upstreamRepo": "https://huggingface.co/vasista22/whisper-telugu-base",
   "archiveUrl": "https://github.com/Nimbuuuuu/VaniVerify/releases/download/v3.0.0/whisper-telugu-base-onnx-int8.zip",
-  "totalBytes": 342866870,
+  "backupArchiveUrls": [],
+  "totalBytes": 342922147,
   "files": [
     {
       "file": "added_tokens.json",
       "size": 2217,
-      "sha256": "24c757a3582d65b7334c2b2f5a5c226f"
+      "sha256": "24c757a3856e7463582267865323021eac8f568953ac1ad6d890d4498cb145c7"
     },
     {
       "file": "config.json",
@@ -60,12 +61,13 @@
     {
       "file": "tokenizer_config.json",
       "size": 21506,
-      "sha256": "150fd495ba73ef5340cc9f819a0362b23d65a56a7d31142ad48230279385c0112"
+      "sha256": "150fd495ba73ef5340cc9f819a0362b23d61f68dfbc1f488a27143d4f3cdc876"
     },
     {
       "file": "vocab.json",
       "size": 835528,
       "sha256": "6788c80b082e9b0d1393147d3a3e62ba19285ac0c82ace8e5ef00f37ead58971"
     }
-  ]
+  ],
+  "archiveName": "whisper-telugu-base-onnx-int8.zip"
 }

@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   LayoutDashboard,
   AudioWaveform,
-  ListChecks,
   History,
   HardDrive,
   Settings,
@@ -16,7 +15,7 @@ import {
 import { useAudioDecoder } from "./hooks/useAudioDecoder";
 import { DashboardPage } from "./pages/DashboardPage";
 import { WorkspacePage } from "./pages/WorkspacePage";
-import { ReviewQueuePage } from "./pages/ReviewQueuePage";
+import { OnboardingModal } from "./components/OnboardingModal";
 import { SessionHistoryPage } from "./pages/SessionHistoryPage";
 import { ModelManagerPage } from "./pages/ModelManagerPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -24,7 +23,6 @@ import { TutorialPage } from "./pages/TutorialPage";
 import { AboutPage } from "./pages/AboutPage";
 import type {
   PageId,
-  QualityMode,
   RunnerState,
   SourceId,
   StrictnessMode,
@@ -38,12 +36,17 @@ const INITIAL_STATE: RunnerState = {
   sourceId: "swecha",
   sourceLabel: "Swecha Corpus",
   status: "Ready",
-  modelLabel: "Whisper Telugu Base (INT8 ONNX)",
-  activeProvider: "CPU",
+  modelLabel: "Fast Verify (no AI)",
+  activeProvider: "NONE",
+  verificationMode: "fast-verify",
+  fastApproved: 0,
+  fastTotalMs: 0,
+  batchLimit: 0,
   record: "-",
   processed: 0,
   yes: 0,
-  reviews: 0,
+  noCount: 0,
+  unresolvedCount: 0,
   noisy: 0,
   silent: 0,
   music: 0,
@@ -54,7 +57,6 @@ const INITIAL_STATE: RunnerState = {
   source: "",
   detected: "",
   currentInspection: null,
-  reviewQueue: [],
   sessionHistory: [],
   perf: null,
   logs: [],
@@ -63,7 +65,6 @@ const INITIAL_STATE: RunnerState = {
 const NAV_ITEMS: Array<{ id: PageId; label: string; icon: typeof LayoutDashboard }> = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "workspace", label: "Workspace", icon: AudioWaveform },
-  { id: "review", label: "Review Queue", icon: ListChecks },
   { id: "history", label: "History", icon: History },
   { id: "models", label: "Models & HW", icon: HardDrive },
   { id: "settings", label: "Settings", icon: Settings },
@@ -75,29 +76,30 @@ export default function App() {
   useAudioDecoder();
 
   const [page, setPage] = useState<PageId>("dashboard");
-  const [hwSummary, setHwSummary] = useState("Detecting hardware...");
-  const [version, setVersion] = useState("3.0.0");
+
+  const [version, setVersion] = useState("3.1.0");
   const [browserOpen, setBrowserOpen] = useState(false);
   const [splitRatio, setSplitRatio] = useState(0.45);
   const [stats, setStats] = useState<RunnerState>(INITIAL_STATE);
 
   const [sourceId, setSourceId] = useState<SourceId>("swecha");
-  const [verificationMode, setVerificationMode] = useState<VerificationMode>("verify");
-  const [qualityMode, setQualityMode] = useState<QualityMode>("AUTO");
+  const [verificationMode, setVerificationMode] = useState<VerificationMode>("fast-verify");
   const [strictness, setStrictness] = useState<StrictnessMode>("balanced");
   const [localCount, setLocalCount] = useState(0);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
 
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+
   useEffect(() => {
     window.vani.getAppInfo().then((info) => setVersion(info.version)).catch(() => {});
-    window.vani.getHardware().then((hw) => setHwSummary(hw.summary)).catch(() => {});
+
     window.vani.getState().then((s) => setStats(s)).catch(() => {});
     window.vani.getLocalRecords().then((recs) => setLocalCount(recs.length)).catch(() => {});
 
     window.vani.getPrivacySettings().then(({ settings }) => {
-      setQualityMode(settings.defaultQualityMode);
+      setOnboardingOpen(!settings.onboardingCompleted);
       setStrictness(settings.defaultStrictness);
-      setVerificationMode(settings.defaultVerificationMode);
+      setVerificationMode("fast-verify");
       if (settings.autoCheckUpdates) {
         window.vani
           .checkUpdate()
@@ -132,8 +134,14 @@ export default function App() {
     if (!r.canceled) setLocalCount(r.records.length);
   }
 
-  async function handleResolveReview(recordId: string, decision: "yes" | "skip" | "dismiss", skipReason?: string) {
-    await window.vani.resolveReviewItem({ recordId, decision, skipReason });
+  async function openOnboarding() {
+    if (browserOpen) await handleToggleBrowser();
+    setOnboardingOpen(true);
+  }
+
+  async function finishOnboarding() {
+    await window.vani.updatePrivacySettings({ onboardingCompleted: true });
+    setOnboardingOpen(false);
   }
 
   return (
@@ -162,7 +170,7 @@ export default function App() {
 
         <div className="flex items-center gap-2 text-xs text-slate-400 min-w-0">
           <Cpu className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-          <span className="truncate max-w-[300px]" title={hwSummary}>{hwSummary}</span>
+          <span className="truncate max-w-[300px]" title={stats.modelLabel}>{stats.modelLabel}</span>
         </div>
       </header>
 
@@ -188,11 +196,7 @@ export default function App() {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{label}</span>
                   </span>
-                  {id === "review" && stats.reviews > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-mono">
-                      {stats.reviews}
-                    </span>
-                  )}
+
                 </button>
               ))}
 
@@ -226,7 +230,7 @@ export default function App() {
                         : "bg-[#0b141a] text-slate-400 hover:text-white"
                     }`}
                   >
-                    {label}{id === "review" && stats.reviews > 0 ? ` (${stats.reviews})` : ""}
+                    {label}
                   </button>
                 ))}
               </div>
@@ -258,33 +262,18 @@ export default function App() {
             <DashboardPage
               stats={stats}
               sourceId={sourceId}
-              setSourceId={setSourceId}
+              setSourceId={(source) => { setSourceId(source); setVerificationMode(source === "local-files" ? "verify" : "fast-verify"); }}
               verificationMode={verificationMode}
               setVerificationMode={setVerificationMode}
-              qualityMode={qualityMode}
-              setQualityMode={setQualityMode}
+
               strictness={strictness}
               setStrictness={setStrictness}
               localCount={localCount}
               onImportManifest={handleImportManifest}
               onImportAudio={handleImportAudio}
-              onOpenReview={() => setPage("review")}
             />
           )}
-          {page === "workspace" && (
-            <WorkspacePage
-              item={stats.currentInspection}
-              onResolve={
-                stats.currentInspection &&
-                stats.reviewQueue.some((r) => r.recordId === stats.currentInspection?.recordId)
-                  ? (d, sr) => handleResolveReview(stats.currentInspection!.recordId, d, sr)
-                  : undefined
-              }
-            />
-          )}
-          {page === "review" && (
-            <ReviewQueuePage queue={stats.reviewQueue} onResolved={handleResolveReview} />
-          )}
+          {page === "workspace" && <WorkspacePage item={stats.currentInspection} />}
           {page === "history" && (
             <SessionHistoryPage history={stats.sessionHistory} perf={stats.perf} />
           )}
@@ -292,17 +281,19 @@ export default function App() {
           {page === "settings" && (
             <SettingsPage
               isRunning={stats.isRunning}
+              onReplayOnboarding={openOnboarding}
               onSettingsUpdated={(s) => {
-                setQualityMode(s.defaultQualityMode);
+
                 setStrictness(s.defaultStrictness);
-                setVerificationMode(s.defaultVerificationMode);
+
               }}
             />
           )}
-          {page === "tutorial" && <TutorialPage />}
+          {page === "tutorial" && <TutorialPage onReplayOnboarding={openOnboarding} disabled={stats.isRunning} />}
           {page === "about" && <AboutPage />}
         </main>
       </div>
+      {onboardingOpen && <OnboardingModal open onFinish={finishOnboarding} />}
     </div>
   );
 }

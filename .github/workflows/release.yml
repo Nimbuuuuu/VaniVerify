@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      model_asset_tag:
+        description: Existing GitHub release tag containing verified whisper-telugu-base-onnx-int8.zip
+        required: false
+        default: "v3.0.0"
 
 permissions:
   contents: write
@@ -25,20 +30,33 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm ci
 
+      - name: Acquire and verify offline model
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_ASSET_TAG: ${{ inputs.model_asset_tag || vars.VANIVERIFY_MODEL_ASSET_TAG || 'v3.0.0' }}
+        run: |
+          New-Item -ItemType Directory -Force release, models | Out-Null
+          gh release download "$env:MODEL_ASSET_TAG" --repo "$env:GITHUB_REPOSITORY" --pattern "whisper-telugu-base-onnx-int8.zip" --dir release
+          if ($LASTEXITCODE -ne 0) { throw "Upload the verified model ZIP to the configured model asset release before publishing. Refusing to release an installer with missing models." }
+          tar.exe -xf release/whisper-telugu-base-onnx-int8.zip -C models
+          if ($LASTEXITCODE -ne 0) { throw "Model extraction failed" }
+          node -e "const m=require('./electron/model-manager.cjs');const s=m.checkModelDir(require('path').resolve('models/whisper-telugu-base'),true);if(!s.valid){console.error(s);process.exit(1)}"
+          if ($LASTEXITCODE -ne 0) { throw "Model integrity check failed" }
+
       - name: Run quality gates
         run: |
           npm run typecheck
           npm run lint
           npm run test
-          npm run build
 
-      - name: Package Lightweight Windows Installer
-        run: npm run dist:win:lite
+      - name: Package offline Windows Installer and Portable
+        run: npm run dist:win
 
       - name: Generate SHA256SUMS
         shell: pwsh
         run: |
-          Get-FileHash release/*.exe | ForEach-Object {
+          Get-FileHash release/*.exe, release/whisper-telugu-base-onnx-int8.zip | ForEach-Object {
             "$($_.Hash.ToLower())  $([System.IO.Path]::GetFileName($_.Path))"
           } | Out-File -Encoding ascii release/SHA256SUMS.txt
 
@@ -48,6 +66,8 @@ jobs:
         with:
           files: |
             release/VaniVerify*.exe
+            release/VaniVerify*.exe.blockmap
+            release/whisper-telugu-base-onnx-int8.zip
             release/SHA256SUMS.txt
             release/latest.yml
           generate_release_notes: true

@@ -1,7 +1,6 @@
 export type PageId =
   | "dashboard"
   | "workspace"
-  | "review"
   | "history"
   | "models"
   | "settings"
@@ -78,7 +77,7 @@ export interface HistoryEntry {
   sourceId: SourceId;
   outcome: string;
   action: string;
-  matchScore: number;
+  matchScore: number | null;
   wordErrorRate: number | null;
   charErrorRate: number | null;
   totalMs: number;
@@ -113,13 +112,18 @@ export interface RunnerState {
   isPaused: boolean;
   sourceId: SourceId;
   sourceLabel: string;
+  verificationMode: VerificationMode;
+  fastApproved: number;
+  fastTotalMs: number;
+  batchLimit: number;
   status: string;
   modelLabel: string;
   activeProvider: string;
   record: string;
   processed: number;
   yes: number;
-  reviews: number;
+  noCount: number;
+  unresolvedCount: number;
   noisy: number;
   silent: number;
   music: number;
@@ -130,7 +134,6 @@ export interface RunnerState {
   source: string;
   detected: string;
   currentInspection: InspectionItem | null;
-  reviewQueue: InspectionItem[];
   sessionHistory: HistoryEntry[];
   perf: PerfSummary | null;
   logs: string[];
@@ -158,7 +161,9 @@ export interface PrivacySettings {
   maxRetries: number;
   optInDetailedHistory: boolean;
   autoSubmitBatches: boolean;
-  pauseOnMismatch: boolean;
+  batchLimit: number;
+  autoMarkNo: boolean;
+  onboardingCompleted: boolean;
 }
 
 export interface StorageInfo {
@@ -236,6 +241,7 @@ declare global {
       rerunHardware: () => Promise<{ hw: HardwareProfile; modelCfg: { mode: string; effectiveMode: string } }>;
       getModelStatus: () => Promise<ModelStatusInfo>;
       installModel: () => Promise<{ installed: boolean; valid: boolean }>;
+      importModel: () => Promise<{ canceled?: boolean; installed?: boolean; valid?: boolean }>;
       onModelProgress: (cb: (p: { stage: string; pct: number; message?: string }) => void) => () => void;
 
       getPrivacySettings: () => Promise<{ settings: PrivacySettings; storage: StorageInfo }>;
@@ -258,9 +264,9 @@ declare global {
       pauseRunner: () => Promise<{ ok: boolean }>;
       resumeRunner: () => Promise<{ ok: boolean }>;
       stopRunner: () => Promise<{ ok: boolean }>;
-      resolveReviewItem: (payload: { recordId: string; decision: "yes" | "skip" | "dismiss"; skipReason?: string }) => Promise<{ ok: boolean; error?: string }>;
       getState: () => Promise<RunnerState>;
       onRunnerUpdate: (cb: (data: RunnerState) => void) => () => void;
+  getAudioPreview: (id: string) => Promise<string | null>;
 
       onDecodeRequest: (cb: (req: { id: string; bytes: Uint8Array }) => void) => () => void;
       sendDecodedPcm: (id: string, pcmBytes: Uint8Array | null, error?: string) => void;
