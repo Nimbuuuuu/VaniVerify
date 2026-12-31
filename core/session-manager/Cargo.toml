@@ -1,0 +1,11 @@
+[package]
+name = "vani-session-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+vani-batch-manager = { path = "../batch-manager" }
+vani-recovery-engine = { path = "../recovery-engine" }

@@ -1,0 +1,12 @@
+[package]
+name = "vani-rust-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+vani-batch-manager = { path = "../batch-manager" }
+vani-recovery-engine = { path = "../recovery-engine" }
+vani-session-manager = { path = "../session-manager" }

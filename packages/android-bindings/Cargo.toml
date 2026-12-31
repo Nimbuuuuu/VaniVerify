@@ -1,0 +1,17 @@
+[package]
+name = "vani-android-bindings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "vaniverify_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+serde_json.workspace = true
+vani-batch-manager = { path = "../../core/batch-manager" }
+vani-portal-adapters = { path = "../../core/portal-adapters" }
+vani-rust-engine = { path = "../../core/rust-engine" }
+vani-session-manager = { path = "../../core/session-manager" }
