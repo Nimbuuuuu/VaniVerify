@@ -7,6 +7,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.ViewGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,7 +40,8 @@ import com.vaniverify.ui.theme.LocalVaniTokens
 @Composable
 fun PortalScreen(
     controller: PortalController,
-    uiState: SessionUiState
+    uiState: SessionUiState,
+    active: Boolean = true
 ) {
     val t = LocalVaniTokens.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -88,32 +90,18 @@ fun PortalScreen(
                 .fillMaxWidth()
                 .weight(1f),
             factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = WebChromeClient()
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val uri: Uri = request?.url ?: return false
-                            val host = uri.host ?: ""
-                            if (uri.scheme == "https" && (host == "swecha.org" || host.endsWith(".swecha.org"))) {
-                                return false
-                            }
-                            return true
-                        }
-                    }
-                    loadUrl(PortalController.PORTAL_URL)
-                    webViewRef = this
-                    controller.attachWebView(this)
+                controller.ensurePortal().also { existing ->
+                    (existing.parent as? ViewGroup)?.removeView(existing)
+                    webViewRef = existing
                 }
             },
             update = { wv ->
                 webViewRef = wv
+                wv.isEnabled = active
+                wv.importantForAccessibility = if (active) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 controller.attachWebView(wv)
             }
         )
     }
 }
+

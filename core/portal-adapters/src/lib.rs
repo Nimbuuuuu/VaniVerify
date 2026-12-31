@@ -8,6 +8,7 @@ pub struct PortalScripts {
     pub inspect_snapshot_js: String,
     pub click_load_batch_js: String,
     pub click_submit_all_js: String,
+    pub click_next_page_js: String,
 }
 
 pub fn swecha_portal_scripts() -> PortalScripts {
@@ -17,7 +18,8 @@ pub fn swecha_portal_scripts() -> PortalScripts {
   const cards = Array.from(document.querySelectorAll('[data-testid^="record-card-"]'))
     .filter(el => /^record-card-\d+$/.test(el.getAttribute('data-testid') || '') && (!el.getClientRects || el.getClientRects().length > 0));
   const body = document.body ? (document.body.innerText || '') : '';
-  const needsLogin = location.pathname.includes('/login') || hasPw;
+  const needsLogin = /\/(login|signin|sign-in)(\/|$)/i.test(location.pathname) || hasPw;
+  const onProofreading = location.origin === 'https://corpus.swecha.org' && location.pathname.replace(/\/$/, '') === '/tools/audio-proofreading';
   const noRecords = /No audio records needing ASR proofreading/i.test(body);
   const hasLoadBtn = Boolean(
     Array.from(document.querySelectorAll('button')).find(
@@ -45,15 +47,18 @@ pub fn swecha_portal_scripts() -> PortalScripts {
       && (!b.getClientRects || b.getClientRects().length > 0)
   );
   const batchKey = records.map(r => r.id).join('||');
-  const isBusy = Boolean(document.querySelector('[aria-busy="true"], [role="progressbar"]'))
+  const hasNextBtn = Array.from(document.querySelectorAll('button')).some(b => /^next$/i.test((b.innerText || '').trim()) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.getClientRects().length > 0);
+  const isBusy = Boolean(document.querySelector('[aria-busy="true"]'))
     || /(?:loading|fetching|submitting) (?:the |next |a )?batch/i.test(body);
-  const submissionConfirmed = /submitted|batch complete|submission successful/i.test(body);
+  const submissionConfirmed = /(?:successfully submitted|submitted successfully|batch (?:submission )?(?:complete|successful)|submission successful)/i.test(body);
   return JSON.stringify({
     authenticated: !needsLogin,
+    onProofreading,
     cardCount: records.length,
     pendingCardCount,
     batchKey,
     submitReady,
+    hasNextBtn,
     noRecords,
     hasLoadBtn,
     isBusy,
@@ -76,6 +81,12 @@ pub fn swecha_portal_scripts() -> PortalScripts {
     b => /^(submit all|retry failed)/i.test((b.innerText || '').trim())
       && !b.disabled && b.getAttribute('aria-disabled') !== 'true'
   );
+  if (!b) return false;
+  b.click();
+  return true;
+})()"#.to_string(),
+        click_next_page_js: r#"(() => {
+  const b = Array.from(document.querySelectorAll('button')).find(b => /^next$/i.test((b.innerText || '').trim()) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.getClientRects().length > 0);
   if (!b) return false;
   b.click();
   return true;

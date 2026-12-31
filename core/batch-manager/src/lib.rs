@@ -107,6 +107,8 @@ pub struct PortalSnapshot {
     pub pending_card_count: u32,
     pub batch_key: String,
     pub submit_ready: bool,
+    #[serde(default)]
+    pub has_next_btn: bool,
     pub no_records: bool,
     pub has_load_btn: bool,
     pub is_busy: bool,

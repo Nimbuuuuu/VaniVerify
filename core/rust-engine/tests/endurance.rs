@@ -60,6 +60,7 @@ fn endurance_1000_batches_with_faults_reused_ids_and_restarts() {
             pending_card_count: pending_count,
             batch_key: format!("batch-{batch_num}"),
             submit_ready,
+            has_next_btn: false,
             no_records: recs.is_empty(),
             has_load_btn: recs.is_empty() && steps % 2 == 0,
             is_busy: false,
@@ -113,4 +114,53 @@ fn endurance_1000_batches_with_faults_reused_ids_and_restarts() {
     assert_eq!(eng.stats.confirmed_submissions, 1000, "Must submit exact 1000 batches without duplicates");
     assert_eq!(eng.stats.processed_records, 2000, "Must process exact 2000 records across 1000 batches");
     assert!(eng.stats.recovery_count > 0, "Recovery paths must have executed during fault injection");
+}
+
+#[test]
+fn mobile_page_advances_before_final_batch_submission() {
+    let mut engine = VaniEngine::new(SessionConfig::default(), 1000);
+    engine.start(1000);
+    let first = make_records(1, false, 1, true);
+    let first_page = PortalSnapshot { authenticated: true, network_online: true, card_count: 1, batch_key: "page-1".into(), has_next_btn: true, is_busy: true, records: first, ..Default::default() };
+    assert!(matches!(engine.step(&first_page, 1100).command, EngineCommand::ClickNextPage));
+    assert!(matches!(engine.step(&first_page, 1200).command, EngineCommand::Wait { .. }));
+    assert_eq!(engine.stats.confirmed_submissions, 0);
+    let final_page = PortalSnapshot { authenticated: true, network_online: true, card_count: 1, batch_key: "page-2".into(), submit_ready: true, records: make_records(1, false, 2, true), ..Default::default() };
+    assert!(matches!(engine.step(&final_page, 3000).command, EngineCommand::ClickSubmitAll));
+    assert!(matches!(engine.step(&final_page, 3100).command, EngineCommand::Wait { .. }));
+    assert_eq!(engine.stats.confirmed_submissions, 0);
+}
+
+#[test]
+fn slow_submission_is_reconciled_after_checkpoint_without_resubmitting() {
+    let mut engine = VaniEngine::new(SessionConfig::default(), 1000);
+    engine.start(1000);
+    let mut page = PortalSnapshot { authenticated: true, network_online: true, card_count: 1, batch_key: "final-page".into(), submit_ready: true, records: make_records(1, false, 1, true), ..Default::default() };
+    assert!(matches!(engine.step(&page, 1100).command, EngineCommand::ClickSubmitAll));
+    let cp = engine.export_checkpoint();
+    let mut restored = VaniEngine::new(SessionConfig::default(), 100_000);
+    restored.restore_checkpoint(cp);
+    assert!(matches!(restored.step(&page, 140_000).command, EngineCommand::Wait { .. }));
+    assert_eq!(restored.stats.confirmed_submissions, 0);
+    page.submit_ready = false;
+    page.submission_confirmed = true;
+    restored.step(&page, 150_000);
+    assert_eq!(restored.stats.confirmed_submissions, 1);
+    restored.step(&page, 155_000);
+    assert_eq!(restored.stats.confirmed_submissions, 1);
+}
+
+#[test]
+fn new_batch_recovers_without_manual_retry() {
+    let mut engine = VaniEngine::new(SessionConfig::default(), 1000);
+    engine.start(1000);
+    engine.state = BatchState::UserActionRequired;
+    engine.error_code = vani_session_manager::ErrorCode::NextBatchUnavailable;
+    engine.tracker.after_submit = true;
+    let empty = PortalSnapshot { authenticated: true, network_online: true, ..Default::default() };
+    assert!(matches!(engine.step(&empty, 2000).command, EngineCommand::Wait { .. }));
+    let ready = PortalSnapshot { authenticated: true, network_online: true, card_count: 1, pending_card_count: 1, batch_key: "new-page".into(), records: make_records(1, false, 2, false), ..Default::default() };
+    let tick = engine.step(&ready, 6000);
+    assert_eq!(tick.error_code, vani_session_manager::ErrorCode::None);
+    assert_ne!(tick.state, BatchState::UserActionRequired);
 }

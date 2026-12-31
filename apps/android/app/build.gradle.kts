@@ -4,6 +4,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseStorePath = System.getenv("VANI_ANDROID_KEYSTORE")
+val releaseStorePassword = System.getenv("VANI_ANDROID_STORE_PASSWORD")
+val releaseKeyAlias = System.getenv("VANI_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("VANI_ANDROID_KEY_PASSWORD")
+val releaseSigningReady = listOf(releaseStorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).all { !it.isNullOrBlank() }
+
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.path == ":app:assembleRelease" || it.path == ":app:bundleRelease" }) {
+        check(releaseSigningReady) { "Permanent release signing is required. Use scripts/build-android-release.ps1 or set the VANI_ANDROID signing environment variables." }
+    }
+}
+
 android {
     namespace = "com.vaniverify"
     compileSdk = 35
@@ -12,16 +24,29 @@ android {
         applicationId = "com.vaniverify.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31000
-        versionName = "3.1.0"
+        versionCode = 31001
+        versionName = "3.1.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
+    signingConfigs {
+        if (releaseSigningReady) {
+            create("permanentRelease") {
+                storeFile = file(requireNotNull(releaseStorePath))
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (releaseSigningReady) signingConfig = signingConfigs.getByName("permanentRelease")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

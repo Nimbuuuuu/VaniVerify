@@ -10,6 +10,7 @@ pub enum EngineCommand {
     ClickFastYes { idx: u32, record_id: String },
     ClickLoadBatch,
     ClickSubmitAll,
+    ClickNextPage,
     RefreshPortal,
     PromptSignIn,
     RequestUserAction { error_code: ErrorCode, message: String },
@@ -38,6 +39,12 @@ pub struct VaniEngine {
     pub error_message: Option<String>,
     pub timeline: Vec<ActivityEvent>,
     pub submit_in_flight: bool,
+    submit_page_key: String,
+    submit_started_ms: u64,
+    next_recovery_ms: u64,
+    last_page_advance_ms: Option<u64>,
+    last_page_key: String,
+    page_advance_attempts: u32,
 }
 
 impl VaniEngine {
@@ -57,6 +64,12 @@ impl VaniEngine {
             error_message: None,
             timeline: Vec::new(),
             submit_in_flight: false,
+            submit_page_key: String::new(),
+            submit_started_ms: 0,
+            next_recovery_ms: 0,
+            last_page_advance_ms: None,
+            last_page_key: String::new(),
+            page_advance_attempts: 0,
         }
     }
 
@@ -93,6 +106,12 @@ impl VaniEngine {
         self.error_code = ErrorCode::None;
         self.error_message = None;
         self.submit_in_flight = false;
+        self.submit_page_key.clear();
+        self.submit_started_ms = 0;
+        self.next_recovery_ms = 0;
+        self.last_page_advance_ms = None;
+        self.last_page_key.clear();
+        self.page_advance_attempts = 0;
         self.state = BatchState::Authenticating;
         self.log_event(now_ms, "SESSION", "Fast Verify session started (model-free mode)");
     }
@@ -105,8 +124,12 @@ impl VaniEngine {
     }
 
     pub fn resume(&mut self, now_ms: u64) {
-        if self.state == BatchState::Paused {
+        if matches!(self.state, BatchState::Paused | BatchState::UserActionRequired) {
             self.watchdog.note_progress(now_ms, &self.tracker.last_batch_key);
+            self.error_code = ErrorCode::None;
+            self.error_message = None;
+            self.page_advance_attempts = 0;
+            self.next_recovery_ms = 0;
             self.transition(BatchState::WaitingForBatch, now_ms);
             self.log_event(now_ms, "RESUMED", "Session resumed");
         }
@@ -148,6 +171,7 @@ impl VaniEngine {
 
     pub fn note_submit_dispatched(&mut self, now_ms: u64) {
         self.submit_in_flight = true;
+        self.submit_started_ms = now_ms;
         self.transition(BatchState::Submitting, now_ms);
         self.log_event(now_ms, "SUBMIT", "Submitting batch...");
     }
@@ -165,7 +189,11 @@ impl VaniEngine {
         self.tracker.reset_for_new_batch(&self.tracker.last_batch_key.clone());
         self.tracker.after_submit = true;
         self.watchdog.note_progress(now_ms, "");
-        self.transition(BatchState::SubmissionConfirmed, now_ms);
+        // Confirmation is authoritative even if the connection or UI was
+        // interrupted while the original submit was in flight.
+        self.state = BatchState::SubmissionConfirmed;
+        self.error_code = ErrorCode::None;
+        self.error_message = None;
         self.log_event(
             now_ms,
             "SUBMITTED",
@@ -184,10 +212,17 @@ impl VaniEngine {
             BatchState::Stopped => return self.result(EngineCommand::Stopped),
             BatchState::Completed => return self.result(EngineCommand::CompleteSession),
             BatchState::UserActionRequired => {
-                return self.result(EngineCommand::RequestUserAction {
-                    error_code: self.error_code,
-                    message: self.error_message.clone().unwrap_or_default(),
-                });
+                // Observe the portal without sending more actions while stalled.
+                // Resume only if the actual page becomes actionable again.
+                let ready = snapshot.authenticated && snapshot.network_online &&
+                    (snapshot.pending_card_count > 0 || snapshot.submit_ready || (snapshot.has_load_btn && !snapshot.is_busy) || snapshot.has_next_btn);
+                if self.submit_in_flight {
+                    // Continue reconciliation below; do not submit again.
+                } else if self.error_code == ErrorCode::NextBatchUnavailable && ready {
+                    self.resume(now_ms);
+                } else {
+                    return self.result(EngineCommand::Wait { delay_ms: 5000 });
+                }
             }
             _ => {}
         }
@@ -235,10 +270,11 @@ impl VaniEngine {
         }
 
         // If a submission was in flight and portal now shows new pending cards OR confirmation banner, confirm it!
-        if self.state == BatchState::Submitting {
+        if self.submit_in_flight {
             let new_batch_appeared = snapshot.pending_card_count > 0
                 && !snapshot.batch_key.is_empty()
-                && snapshot.batch_key != self.tracker.last_batch_key;
+                && !self.submit_page_key.is_empty()
+                && snapshot.batch_key != self.submit_page_key;
             if snapshot.submission_confirmed || new_batch_appeared {
                 self.note_submit_confirmed(now_ms);
                 if self.config.batch_limit > 0 && self.stats.confirmed_submissions >= self.config.batch_limit as u64 {
@@ -246,6 +282,16 @@ impl VaniEngine {
                     return self.result(EngineCommand::CompleteSession);
                 }
                 self.transition(BatchState::WaitingForBatch, now_ms);
+            }
+            else {
+                // An unconfirmed submission must not dispatch another submit or navigate.
+                // Slow servers and background scheduling are not submission failures.
+                // Preserve the in-flight transaction and observe, never repeat it.
+                if now_ms.saturating_sub(self.submit_started_ms) >= 120_000 {
+                    self.error_code = ErrorCode::SubmissionPending;
+                    self.error_message = Some("Waiting for the portal to confirm your submission. Do not submit it again.".into());
+                }
+                return self.result(EngineCommand::Wait { delay_ms: 2000 });
             }
         }
 
@@ -267,8 +313,48 @@ impl VaniEngine {
             self.transition(BatchState::BatchReady, now_ms);
         }
 
+        // The mobile portal displays one card per page. Navigate after the visible
+        // page is complete; only the final page exposes Submit All.
+        if !self.tracker.after_submit && snapshot.card_count > 0
+            && snapshot.has_next_btn && !snapshot.submit_ready
+            && snapshot.records.iter().all(|r| self.tracker.is_confirmed(r)) {
+            if self.last_page_key != snapshot.batch_key {
+                self.last_page_key = snapshot.batch_key.clone();
+                self.page_advance_attempts = 0;
+                self.last_page_advance_ms = None;
+                self.watchdog.note_progress(now_ms, &snapshot.batch_key);
+            }
+            if self.last_page_advance_ms.map_or(true, |last| now_ms.saturating_sub(last) >= 1800) {
+                if self.page_advance_attempts >= self.config.max_retries.max(1) {
+                    self.error_code = ErrorCode::PortalStructureChanged;
+                    self.error_message = Some("The next record page did not open. Check the portal and retry.".into());
+                    self.transition(BatchState::UserActionRequired, now_ms);
+                    return self.result(EngineCommand::RequestUserAction { error_code: self.error_code, message: self.error_message.clone().unwrap_or_default() });
+                }
+                self.page_advance_attempts += 1;
+                self.last_page_advance_ms = Some(now_ms);
+                self.log_event(now_ms, "NEXT_PAGE", "Opening next page of current batch");
+                return self.result(EngineCommand::ClickNextPage);
+            }
+            return self.result(EngineCommand::Wait { delay_ms: 200 });
+        }
+        // A visible enabled submission control is stronger evidence than a stale
+        // waiting timer, but never submit while any visible record is unresolved.
+        if !self.tracker.after_submit && snapshot.submit_ready && !snapshot.records.is_empty()
+            && snapshot.records.iter().all(|record| self.tracker.is_confirmed(record)) {
+            if !self.config.auto_submit {
+                self.transition(BatchState::Completed, now_ms);
+                return self.result(EngineCommand::CompleteSession);
+            }
+            self.submit_page_key = snapshot.batch_key.clone();
+            self.note_submit_dispatched(now_ms);
+            return self.result(EngineCommand::ClickSubmitAll);
+        }
         // Watchdog check when waiting or stalled
         if self.watchdog.is_stalled(now_ms, self.state) || (self.state == BatchState::WaitingForBatch && snapshot.pending_card_count == 0) {
+            if now_ms < self.next_recovery_ms && snapshot.pending_card_count == 0 && !snapshot.submit_ready {
+                return self.result(EngineCommand::Wait { delay_ms: 1000 });
+            }
             let rec = self.watchdog.evaluate_recovery(snapshot, self.tracker.after_submit, now_ms);
             match rec {
                 RecoveryDecision::ResumeBatchReady => {
@@ -279,6 +365,7 @@ impl VaniEngine {
                     return self.result(EngineCommand::Wait { delay_ms: 150 });
                 }
                 RecoveryDecision::ClickLoadBatch => {
+                    self.next_recovery_ms = now_ms.saturating_add(10_000);
                     self.stats.recovery_count += 1;
                     self.transition(BatchState::Recovering, now_ms);
                     self.log_event(now_ms, "LOAD", "Loading next batch...");
@@ -286,6 +373,7 @@ impl VaniEngine {
                     return self.result(EngineCommand::ClickLoadBatch);
                 }
                 RecoveryDecision::SafeRefreshAfterSubmit => {
+                    self.next_recovery_ms = now_ms.saturating_add(15_000);
                     self.stats.recovery_count += 1;
                     self.transition(BatchState::Recovering, now_ms);
                     self.log_event(now_ms, "RECOVER", "Safely refreshing after confirmed submission");
@@ -293,6 +381,7 @@ impl VaniEngine {
                     return self.result(EngineCommand::RefreshPortal);
                 }
                 RecoveryDecision::WaitBackoff { delay_ms, .. } => {
+                    self.next_recovery_ms = now_ms.saturating_add(delay_ms);
                     return self.result(EngineCommand::Wait { delay_ms });
                 }
                 RecoveryDecision::MarkNetworkUnavailable => {
@@ -358,6 +447,7 @@ impl VaniEngine {
                 self.log_event(now_ms, "COMPLETE", "Batch ready; auto-submit disabled");
                 return self.result(EngineCommand::CompleteSession);
             }
+            self.submit_page_key = snapshot.batch_key.clone();
             self.note_submit_dispatched(now_ms);
             return self.result(EngineCommand::ClickSubmitAll);
         }
@@ -376,6 +466,9 @@ impl VaniEngine {
             error_code: self.error_code,
             error_message: self.error_message.clone(),
             timeline: self.timeline.clone(),
+            submit_in_flight: self.submit_in_flight,
+            submit_page_key: self.submit_page_key.clone(),
+            submit_started_ms: self.submit_started_ms,
         }
     }
 
@@ -388,6 +481,9 @@ impl VaniEngine {
         self.error_code = cp.error_code;
         self.error_message = cp.error_message;
         self.timeline = cp.timeline;
+        self.submit_in_flight = cp.submit_in_flight || cp.state == BatchState::Submitting;
+        self.submit_page_key = cp.submit_page_key;
+        self.submit_started_ms = cp.submit_started_ms;
     }
 
     fn result(&self, command: EngineCommand) -> EngineTickResult {

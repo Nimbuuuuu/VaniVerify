@@ -72,6 +72,12 @@ pub struct SessionCheckpoint {
     pub error_code: ErrorCode,
     pub error_message: Option<String>,
     pub timeline: Vec<ActivityEvent>,
+    #[serde(default)]
+    pub submit_in_flight: bool,
+    #[serde(default)]
+    pub submit_page_key: String,
+    #[serde(default)]
+    pub submit_started_ms: u64,
 }
 
 impl SessionCheckpoint {

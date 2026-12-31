@@ -47,6 +47,7 @@ class VaniSessionForegroundService : Service() {
         }
 
         startForeground(NOTIF_ID, buildNotification(controller))
+        controller.setServiceActive(true)
         if (collectorJob?.isActive != true) {
             collectorJob = scope.launch {
                 controller.uiState.collect { st ->
@@ -58,7 +59,7 @@ class VaniSessionForegroundService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun buildNotification(controller: PortalController): Notification {
@@ -122,7 +123,13 @@ class VaniSessionForegroundService : Service() {
 
     override fun onDestroy() {
         collectorJob?.cancel()
+        PortalController.get(this).setServiceActive(false)
         super.onDestroy()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        PortalController.get(this).pauseSession()
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

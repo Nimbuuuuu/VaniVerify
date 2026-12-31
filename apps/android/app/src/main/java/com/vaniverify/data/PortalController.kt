@@ -6,6 +6,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.webkit.CookieManager
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.net.Uri
+import android.annotation.SuppressLint
 import androidx.core.content.ContextCompat
 import com.vaniverify.core.RustEngineBridge
 import com.vaniverify.service.VaniSessionForegroundService
@@ -20,6 +25,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resume
@@ -74,6 +81,10 @@ class PortalController(private val appContext: Context) {
     private var engineHandle: Long = 0L
     private var sessionStartMs: Long = 0L
     private var webView: WebView? = null
+    private var appVisible = false
+    private var foregroundServiceActive = false
+    private var lastRouteAttemptMs = 0L
+    private var lastCheckpointMs = 0L
 
     private val _uiState = MutableStateFlow(SessionUiState())
     val uiState: StateFlow<SessionUiState> = _uiState
@@ -87,6 +98,64 @@ class PortalController(private val appContext: Context) {
 
     fun attachWebView(wv: WebView) {
         webView = wv
+    }
+
+    fun currentWebView(): WebView? = webView
+
+    private fun trustedUrl(url: String?): Boolean {
+        val uri = url?.let(Uri::parse) ?: return false
+        val host = uri.host.orEmpty()
+        return uri.scheme == "https" && (host == "swecha.org" || host.endsWith(".swecha.org"))
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun ensurePortal(): WebView {
+        webView?.let { return it }
+        return WebView(appContext).apply {
+            webView = this
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = !trustedUrl(request?.url?.toString())
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (!trustedUrl(url)) return
+                    // Login may land on the portal home page. Return to the requested
+                    // tool only after the login form has disappeared.
+                    view?.evaluateJavascript("JSON.stringify({login:!!document.querySelector('input[type=password]')||/\\/(login|signin|sign-in)(\\/|$)/i.test(location.pathname),tool:location.pathname.replace(/\\/$/,'')==='/tools/audio-proofreading'})") { raw ->
+                        val info = runCatching { JSONObject(unwrapJsJson(raw.orEmpty())) }.getOrNull() ?: return@evaluateJavascript
+                        if (!info.has("login") || info.optBoolean("login") || info.optBoolean("tool")) return@evaluateJavascript
+                        routeToToolIfSafe()
+                    }
+                }
+            }
+            loadUrl(PORTAL_URL)
+        }
+    }
+
+    private fun routeToToolIfSafe() {
+        val now = System.currentTimeMillis()
+        if (_uiState.value.state == "SUBMITTING" || _uiState.value.state == "WAITING_FOR_CONFIRMATION") return
+        if (now - lastRouteAttemptMs < 5000) return
+        lastRouteAttemptMs = now
+        webView?.loadUrl(PORTAL_URL)
+    }
+
+    fun onAppVisible(visible: Boolean) {
+        appVisible = visible
+        if (visible) {
+            webView?.onResume()
+        } else if (engineHandle != 0L) {
+            saveCheckpointSafe()
+        }
+    }
+
+    fun setServiceActive(active: Boolean) {
+        foregroundServiceActive = active
+        _uiState.value = _uiState.value.copy(backgroundActive = active)
     }
 
     fun updateSettings(next: UserSettings) {
@@ -109,7 +178,7 @@ class PortalController(private val appContext: Context) {
             put("maxRetries", s.maxRetries)
             put("autoSubmit", true)
             put("maxRecoveryAttempts", if (s.autoRecovery) 6 else 1)
-            put("stallTimeoutMs", 8000L)
+            put("stallTimeoutMs", 30000L)
         }
         engineHandle = RustEngineBridge.nativeCreateEngine(cfg.toString(), System.currentTimeMillis())
         prefs.loadCheckpoint()?.let { cp ->
@@ -120,9 +189,12 @@ class PortalController(private val appContext: Context) {
 
     fun startSession() {
         if (loopJob?.isActive == true) return
+        ensurePortal()
+        val checkpoint = prefs.loadCheckpoint()
         val handle = ensureEngine()
         sessionStartMs = System.currentTimeMillis()
-        RustEngineBridge.nativeStart(handle, sessionStartMs)
+        if (checkpoint == null) RustEngineBridge.nativeStart(handle, sessionStartMs)
+        else RustEngineBridge.nativeResume(handle, sessionStartMs)
         _uiState.value = _uiState.value.copy(
             state = "AUTHENTICATING",
             isRunning = true,
@@ -133,7 +205,7 @@ class PortalController(private val appContext: Context) {
 
         if (_settings.value.backgroundOperation) {
             val svc = Intent(appContext, VaniSessionForegroundService::class.java)
-            ContextCompat.startForegroundService(appContext, svc)
+            runCatching { ContextCompat.startForegroundService(appContext, svc) }
         }
 
         loopJob = scope.launch {
@@ -149,11 +221,14 @@ class PortalController(private val appContext: Context) {
     }
 
     fun resumeSession() {
-        if (engineHandle == 0L) return
+        if (engineHandle == 0L) { startSession(); return }
         RustEngineBridge.nativeResume(engineHandle, System.currentTimeMillis())
         _uiState.value = _uiState.value.copy(state = "WAITING_FOR_BATCH", isPaused = false, errorCode = "NONE", errorMessage = null)
         if (loopJob?.isActive != true) {
             loopJob = scope.launch { runLoop(engineHandle) }
+        }
+        if (appVisible && _settings.value.backgroundOperation && !foregroundServiceActive) {
+            runCatching { ContextCompat.startForegroundService(appContext, Intent(appContext, VaniSessionForegroundService::class.java)) }
         }
     }
 
@@ -185,6 +260,7 @@ class PortalController(private val appContext: Context) {
     }
 
     fun clearPortalSession() {
+        if (engineHandle != 0L) stopSession()
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
         webView?.clearCache(true)
@@ -200,18 +276,19 @@ class PortalController(private val appContext: Context) {
 
     private suspend fun evalJs(js: String): String = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext ""
-        suspendCancellableCoroutine { cont ->
-            wv.evaluateJavascript(js) { raw ->
+        if (wv.url == null || !trustedUrl(wv.url)) return@withContext ""
+        withTimeoutOrNull(10000L) { suspendCancellableCoroutine { cont ->
+            runCatching { wv.evaluateJavascript(js) { raw ->
                 if (cont.isActive) cont.resume(raw ?: "")
-            }
-        }
+            } }.onFailure { if (cont.isActive) cont.resume("") }
+        } } ?: ""
     }
 
     private fun unwrapJsJson(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed == "null") return "{}"
         return if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
-            JSONObject("{\"v\":$trimmed}").getString("v")
+            runCatching { JSONObject("{\"v\":$trimmed}").getString("v") }.getOrDefault("{}")
         } else {
             trimmed
         }
@@ -221,13 +298,32 @@ class PortalController(private val appContext: Context) {
         val inspectJs = scriptsJson.optString("inspectSnapshotJs")
         val loadJs = scriptsJson.optString("clickLoadBatchJs")
         val submitJs = scriptsJson.optString("clickSubmitAllJs")
+        val nextJs = scriptsJson.optString("clickNextPageJs")
 
         while (scope.isActive && engineHandle == handle) {
+            if (!appVisible && (!foregroundServiceActive || !_settings.value.backgroundOperation)) {
+                _uiState.value = _uiState.value.copy(sessionHealth = "Waiting for app to reopen", backgroundActive = false)
+                delay(3000)
+                continue
+            }
             val online = isNetworkOnline()
             val rawSnap = if (webView != null && online) evalJs(inspectJs) else ""
+            if (online && (rawSnap.isBlank() || rawSnap == "null")) {
+                _uiState.value = _uiState.value.copy(sessionHealth = "Waiting for portal", errorCode = "NONE", errorMessage = null)
+                saveCheckpointSafe()
+                delay(3000)
+                continue
+            }
             val snapJsonStr = unwrapJsJson(rawSnap)
             val snapObj = runCatching { JSONObject(snapJsonStr) }.getOrElse { JSONObject() }
             snapObj.put("networkOnline", online)
+            if (online && !snapObj.has("authenticated")) { delay(2000); continue }
+            if (online && snapObj.optBoolean("authenticated") && !snapObj.optBoolean("onProofreading")) {
+                if (appVisible) routeToToolIfSafe()
+                _uiState.value = _uiState.value.copy(sessionHealth = "Opening proofreading", errorCode = "NONE", errorMessage = null)
+                delay(2000)
+                continue
+            }
 
             val recordsArr = snapObj.optJSONArray("records") ?: JSONArray()
             val totalCards = snapObj.optInt("cardCount", 0)
@@ -269,7 +365,7 @@ class PortalController(private val appContext: Context) {
                 isRunning = newState !in setOf("STOPPED", "COMPLETED", "IDLE"),
                 isPaused = newState == "PAUSED",
                 networkOnline = online,
-                backgroundActive = _settings.value.backgroundOperation,
+                backgroundActive = foregroundServiceActive,
                 processedRecords = stats.optLong("processedRecords", 0L),
                 unverifiedFastYes = stats.optLong("unverifiedFastYes", 0L),
                 confirmedSubmissions = stats.optLong("confirmedSubmissions", 0L),
@@ -285,6 +381,10 @@ class PortalController(private val appContext: Context) {
                 timeline = timeline,
                 sessionHealth = health
             )
+            if (nowMs - lastCheckpointMs >= 5000L) {
+                saveCheckpointSafe()
+                lastCheckpointMs = nowMs
+            }
 
             when (cmdType) {
                 "CLICK_FAST_YES" -> {
@@ -304,6 +404,7 @@ class PortalController(private val appContext: Context) {
                             resObj.optString("error", ""),
                             System.currentTimeMillis()
                         )
+                        saveCheckpointSafe()
                     }
                     delay(60)
                 }
@@ -311,7 +412,13 @@ class PortalController(private val appContext: Context) {
                     evalJs(loadJs)
                     delay(350)
                 }
+                "CLICK_NEXT_PAGE" -> {
+                    evalJs(nextJs)
+                    saveCheckpointSafe()
+                    delay(650)
+                }
                 "CLICK_SUBMIT_ALL" -> {
+                    saveCheckpointSafe()
                     evalJs(submitJs)
                     saveCheckpointSafe()
                     delay(300)
@@ -342,7 +449,7 @@ class PortalController(private val appContext: Context) {
                 }
                 "STOPPED" -> return
                 else -> {
-                    val waitMs = cmd.optLong("delayMs", 250L).coerceIn(50L, 5000L)
+                    val waitMs = cmd.optLong("delayMs", cmd.optLong("delay_ms", 1500L)).coerceIn(50L, 15000L)
                     delay(waitMs)
                 }
             }

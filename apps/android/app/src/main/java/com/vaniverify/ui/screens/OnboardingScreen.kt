@@ -28,11 +28,7 @@ import com.vaniverify.ui.theme.LocalVaniTokens
 private data class GuideStep(val title: String, val body: String)
 
 private val STEPS = listOf(
-    GuideStep("1. Sign In on Swecha Portal", "Open the Portal tab and log into your official corpus.swecha.org account. Cookies stay local inside WebView."),
-    GuideStep("2. How Fast Verify Works", "Fast Verify automates Yes selection, batch loading, and confirmed Submit All steps through the Rust state machine."),
-    GuideStep("3. Model-Free Limitation", "Android Fast Verify does not analyze audio or run speech models. Records marked with Fast Yes are logged as unverified."),
-    GuideStep("4. Background Execution", "Starting a session launches a foreground service notification. Battery savers on some phones may still pause WebView when locked."),
-    GuideStep("5. Pause or Stop Anytime", "Use Pause, Resume, or Stop from the Dashboard or directly from the persistent notification.")
+    GuideStep("Sign in to Swecha", "Sign in through the official portal. We will open audio proofreading for you. Fast Verify is model-free and does not check the audio; use only for an authorized workflow. Android may pause background work. You can pause or stop from the app or notification.")
 )
 
 @Composable
@@ -61,7 +57,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 OutlinedButton(enabled = idx > 0, onClick = { idx-- }) { Text("Back") }
                 Button(onClick = { if (idx == STEPS.lastIndex) onFinish() else idx++ }) {
-                    Text(if (idx == STEPS.lastIndex) "Finish" else "Next")
+                    Text(if (idx == STEPS.lastIndex) "Sign in" else "Next")
                 }
             }
         }

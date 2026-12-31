@@ -3,6 +3,7 @@ package com.vaniverify.updater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -19,12 +20,12 @@ data class AndroidUpdateInfo(
 )
 
 object AndroidUpdateChecker {
-    private const val RELEASES_API = "https://api.github.com/repos/Nimbuuuuu/VaniVerify/releases/latest"
+    private const val RELEASES_API = "https://api.github.com/repos/Nimbuuuuu/VaniVerify/releases?per_page=50"
     private const val RELEASES_HTML = "https://github.com/Nimbuuuuu/VaniVerify/releases"
 
     fun compareSemver(a: String, b: String): Int {
-        val pa = a.removePrefix("v").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
-        val pb = b.removePrefix("v").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
+        val pa = a.removePrefix("android-").removePrefix("v").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
+        val pb = b.removePrefix("android-").removePrefix("v").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
         for (i in 0 until 3) {
             val va = pa.getOrElse(i) { 0 }
             val vb = pb.getOrElse(i) { 0 }
@@ -47,8 +48,19 @@ object AndroidUpdateChecker {
                 return@withContext AndroidUpdateInfo(false, currentVersion, currentVersion, "", null, null, null, RELEASES_HTML, "HTTP $code")
             }
             val body = conn.inputStream.bufferedReader().readText()
-            val rel = JSONObject(body)
-            val latest = rel.optString("tag_name", currentVersion).removePrefix("v")
+            conn.disconnect()
+            val releases = JSONArray(body)
+            val rel = (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
+                .filter { candidate ->
+                    val tag = candidate.optString("tag_name")
+                    !candidate.optBoolean("draft") && !candidate.optBoolean("prerelease") &&
+                        Regex("^android-v[0-9]+\\.[0-9]+\\.[0-9]+$").matches(tag) &&
+                        candidate.optJSONArray("assets")?.let { assets ->
+                            (0 until assets.length()).any { idx -> assets.optJSONObject(idx)?.optString("name") == "VaniVerify-Android.apk" }
+                        } == true
+                }.maxWithOrNull { a, b -> compareSemver(a.optString("tag_name"), b.optString("tag_name")) }
+                ?: return@withContext AndroidUpdateInfo(false, currentVersion, currentVersion, "", null, null, null, RELEASES_HTML, "No published Android release yet")
+            val latest = rel.optString("tag_name", currentVersion).removePrefix("android-v")
             val notes = rel.optString("body", "").take(3000)
             val htmlUrl = rel.optString("html_url", RELEASES_HTML)
             val assets = rel.optJSONArray("assets")
@@ -61,8 +73,8 @@ object AndroidUpdateChecker {
                     val a = assets.getJSONObject(i)
                     val name = a.optString("name", "")
                     val dl = a.optString("browser_download_url", "")
-                    if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
-                        if (apkUrl == null || name.contains("arm64", ignoreCase = true)) {
+                    if (name == "VaniVerify-Android.apk" && dl.startsWith("https://github.com/Nimbuuuuu/VaniVerify/releases/download/")) {
+                        if (apkUrl == null) {
                             apkUrl = dl
                             apkName = name
                         }
